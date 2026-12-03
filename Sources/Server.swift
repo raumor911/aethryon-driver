@@ -40,7 +40,8 @@ func handleRPC(_ req: JSON, session: String, client: inout String) -> JSON? {
     let params = req["params"] as? JSON ?? [:]
     func ok(_ r: JSON) -> JSON { ["jsonrpc": "2.0", "id": id, "result": r] }
     switch req["method"] as? String {
-    case "initialize":
+    case "initialize":   // una sola vez: cambiar de nombre a media conexión serviría para eludir «detener» o las rutas
+        if SessionApps.initialized(session) { return ["jsonrpc": "2.0", "id": id, "error": ["code": -32600, "message": "La conexión ya está inicializada."]] }
         if let n = (params["clientInfo"] as? JSON)?["name"] as? String { client = String(n.filter { $0.isLetter || $0.isNumber || " -_".contains($0) }.prefix(40)) }
         SessionApps.set(session, host: params["aethryonHost"] as? String, client: client)
         SessionApps.setProxy(session, params["aethryonProxy"] as? String)
@@ -54,27 +55,15 @@ func handleRPC(_ req: JSON, session: String, client: inout String) -> JSON? {
         let marks = s.tasks.filter { $0.session.hasPrefix("claude:") }.map { friendlyAgent($0.client) + ($0.label.isEmpty ? "" : " · " + $0.label) }
         return ok(["marks": marks, "who": s.tasks.filter { $0.session != mine && !$0.session.hasPrefix("claude:") }.map { t in friendlyAgent(t.session.hasPrefix("claude:") ? t.client : SessionApps.name(t.session)) + (t.label.isEmpty ? "" : " · " + t.label) }, "running": s.running.count + s.waiting, "tasks": s.tasks.filter { $0.session != mine && !$0.session.hasPrefix("claude:") }.count, "recent": recent, "permission": Notices.shared.pending])
     case "aethryon/hook":
-        if let key = params["key"] as? String, let event = params["event"] as? String, !Policy.shared.paused { Hooks.apply(event: event, key: key, host: params["host"] as? String, project: params["project"] as? String) }
+        if let key = params["key"] as? String, let event = params["event"] as? String, !Policy.shared.paused, Peers.get(session).fromClaude { Hooks.apply(event: event, key: key, host: params["host"] as? String, project: params["project"] as? String) }
         return ok([:])
     case "tools/list": return ok(["tools": toolList])
     case "tools/call":
+        if !SessionApps.initialized(session) { return ["jsonrpc": "2.0", "id": id, "error": ["code": -32002, "message": "Falta initialize."]] }
         let name = params["name"] as? String ?? ""
         let args = params["arguments"] as? JSON ?? [:]
         let target = (args["app"] as? String) ?? (args["path"] as? String) ?? (args["root"] as? String) ?? (args["to"] as? String) ?? (args["url"] as? String).flatMap { URL(string: $0)?.host } ?? ""
-        Activity.shared.queued()
-        toolQueue.lock(); defer { toolQueue.unlock() }
-        Activity.shared.touch(session: session)
-        let job = Activity.shared.start(client, name); var good = false
-        defer { Activity.shared.touch(session: session); Activity.shared.finish(job, ok: good) }
-        do {
-            let content = try runTool(name, args, session: session, client: client)
-            audit(session, name, target, "ok"); good = true
-            return ok(["content": content, "isError": false])
-        } catch {
-            let m = (error as? ToolError)?.message ?? error.localizedDescription
-            audit(session, name, target, "error: \(m.prefix(120))")
-            return ok(["content": textContent(m), "isError": true])
-        }
+        return ok(Dispatcher.call(name, args, target: target, session: session, client: client))
     default: return ["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": "Método no soportado"]]
     }
 }
@@ -95,10 +84,12 @@ func startSocketServer() throws {
             _ = fcntl(c, F_SETFD, FD_CLOEXEC)
             var uid: uid_t = 0, gid: gid_t = 0
             if getpeereid(c, &uid, &gid) != 0 || uid != getuid() { close(c); continue }
+            let peerSocket = c
             Thread.detachNewThread {
                 let session = String(UUID().uuidString.prefix(8)); var client = "Un agente"
                 // Las herramientas van en una cola aparte para contestar ping de Hermes mientras hay un diálogo abierto.
                 let work = DispatchQueue(label: "sesion.\(session)"); let out = NSLock(); let pending = DispatchGroup()
+                Peers.set(session, Identity.inspect(peerSocket))
                 func send(_ res: JSON) { var d = jsonData(res); d.append(0x0A); out.lock(); _ = writeAll(c, d); out.unlock() }
                 Activity.shared.session(1)
                 readLines(c) { line in
@@ -111,7 +102,7 @@ func startSocketServer() throws {
                 }
                 pending.wait()
                 Activity.shared.end(session: session); Activity.shared.session(-1); SessionApps.forget(session)
-                toolQueue.lock(); Policy.shared.endSession(session); Computer.shared.forget(session: session); toolQueue.unlock()
+                toolQueue.lock(); Policy.shared.endSession(session); Computer.shared.forget(session: session); Peers.forget(session); Dispatcher.forget(session); toolQueue.unlock()
                 close(c)
             }
         }
@@ -128,7 +119,13 @@ func connectSocket() -> Int32? {
 /// Si la app se reinicia, el puente sigue vivo y reconecta en la siguiente petición.
 func runProxy(bundle: String) -> Never {
     var sock: Int32? = nil
-    var initLine: Data? = nil
+    // Si venimos de renovarnos, la inicialización original llega por el entorno.
+    var initLine: Data? = ProcessInfo.processInfo.environment["AETHRYON_INIT"].flatMap { Data(base64Encoded: $0) }
+    unsetenv("AETHRYON_INIT")
+    if let first = initLine, var o = (try? JSONSerialization.jsonObject(with: first)) as? JSON, var p = o["params"] as? JSON { p["aethryonProxy"] = appVersion; o["params"] = p; initLine = jsonData(o) }
+    let own = Bundle.main.executablePath.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path } ?? CommandLine.arguments[0]
+    func inode() -> UInt64? { var s = stat(); return stat(own, &s) == 0 ? UInt64(s.st_ino) : nil }
+    let born = inode()
     var pending: [String: (id: Any, method: String)] = [:]
     var inBuf = Data(), sockBuf = Data(), stdinOpen = true
     func key(_ id: Any) -> String { "\(type(of: id) == String.self ? "s" : "n")\(id)" }
@@ -163,11 +160,12 @@ func runProxy(bundle: String) -> Never {
         var o = (try? JSONSerialization.jsonObject(with: original)) as? JSON
         let method = o?["method"] as? String
         var d = original
-        if method == "initialize", var m = o {          // se añade qué aplicación lanzó el puente
+        let first = method == "initialize" && initLine == nil   // solo la primera se recuerda para reconectar
+        if first, var m = o {          // se añade qué aplicación lanzó el puente
             var p = m["params"] as? JSON ?? [:]; p["aethryonHost"] = host; p["aethryonProxy"] = appVersion; m["params"] = p; o = m; d = jsonData(m)
         }
-        if method == "initialize" { initLine = d }
-        let ok = ensure(replay: method != "initialize")
+        if first { initLine = d }
+        let ok = ensure(replay: !first)
         if let id = o?["id"], let m = method {
             if !ok { emit(["jsonrpc": "2.0", "id": id, "error": ["code": -32000, "message": "No pude conectar con Aethryon Driver."]]); return }
             pending[key(id)] = (id, m)
@@ -187,6 +185,16 @@ func runProxy(bundle: String) -> Never {
     while stdinOpen || !pending.isEmpty {
         var fds = [pollfd(fd: stdinOpen ? 0 : -1, events: Int16(POLLIN), revents: 0), pollfd(fd: sock ?? -1, events: Int16(POLLIN), revents: 0)]
         if poll(&fds, 2, sock == nil && initLine != nil ? 3000 : -1) < 0 { continue }
+        // Tras actualizar la app, el puente se sustituye a sí mismo en un momento sin nada en vuelo: mismas tuberías, mismo padre, código nuevo.
+        // Así la app puede volver a verificarlo y el agente habla con la versión instalada.
+        if stdinOpen, let first = initLine, pending.isEmpty, inBuf.isEmpty, sockBuf.isEmpty, let now = inode(), now != born,
+           sock != nil || connectSocket().map({ close($0); return true }) == true {
+            if let s = sock { close(s); sock = nil }
+            setenv("AETHRYON_INIT", first.base64EncodedString(), 1)
+            var argv: [UnsafeMutablePointer<CChar>?] = [strdup(own), strdup("mcp"), nil]
+            execv(own, &argv)
+            unsetenv("AETHRYON_INIT")
+        }
         if sock == nil && stdinOpen && initLine != nil { _ = ensure(replay: true, launch: false) }   // la app volvió: se avisa sin esperar al agente
         if fds[1].revents != 0, let s = sock {
             let n = read(s, &chunk, chunk.count)
@@ -215,7 +223,7 @@ enum Hooks {
         switch event {
         case "UserPromptSubmit", "PreToolUse", "PostToolUse":
             let client = host.map { origin("\($0) - claude-code").app == nil ? "Claude Code" : "\($0) - claude-code" } ?? "Claude Code"
-            if open { Activity.shared.touch(session: session) } else { _ = Activity.shared.begin(session: session, client: client, label: projectName(project)) }
+            if open { Activity.shared.touch(session: session) } else if Activity.shared.snapshot().tasks.filter({ $0.session.hasPrefix("claude:") }).count < 12 { _ = Activity.shared.begin(session: session, client: client, label: projectName(project)) }
         case "Stop", "SessionEnd", "Notification": if open { Activity.shared.end(session: session) }
         default: break
         }
@@ -236,4 +244,72 @@ func askApp(_ method: String, _ params: JSON, wait: Bool) -> JSON? {
         buf.append(contentsOf: chunk[0..<n])
     }
     return (try? JSONSerialization.jsonObject(with: buf.prefix { $0 != 0x0A })) as? JSON
+}
+
+/// Ejecuta una herramienta: cola, clasificación del resultado, registro y avisos.
+enum Dispatcher {
+    private static let lock = NSLock()
+    private static var repeats: [String: Int] = [:]
+    private static var told = Set<String>()
+    static func forget(_ s: String) { lock.lock(); repeats = repeats.filter { !$0.key.hasPrefix(s + "|") }; told.remove(s); lock.unlock() }
+    /// No tocan la interfaz ni estado compartido: no esperan a un diálogo abierto.
+    static func free(_ name: String, _ args: JSON) -> Bool {
+        name == "status" || (name == "work" && !((args["state"] as? String)?.lowercased() == "start" && (num(args, "hours") ?? 0) > 0))
+    }
+    static func repeated(_ key: String) -> Int { lock.lock(); defer { lock.unlock() }; repeats[key, default: 0] += 1; return repeats[key]! }
+    static func succeeded(_ prefix: String) { lock.lock(); repeats = repeats.filter { !$0.key.hasPrefix(prefix) }; lock.unlock() }
+    /// Una vez por conexión cuyo puente es anterior a la app.
+    private static func updateNotice(_ session: String) -> [JSON] {
+        guard let proxy = SessionApps.proxy(session), proxy != appVersion else { return [] }
+        lock.lock(); defer { lock.unlock() }
+        if told.contains(session) { return [] }; told.insert(session)
+        return textContent("(aviso: el driver ahora es \(appVersion) y tu conexión empezó con \(proxy). Llama status para ver las herramientas; si alguna no te aparece, pide al usuario /reload-mcp o abre una conversación nueva.)")
+    }
+    static func call(_ name: String, _ args: JSON, target: String, session: String, client: String) -> JSON {
+        let began = Date(), prefix = "\(session)|\(name)|\(target)|"
+        Activity.shared.queued()
+        let free = free(name, args)
+        var waited = 0.0
+        if !free {
+            if !toolQueue.lock(before: Date().addingTimeInterval(15)) {
+                if Notices.shared.pending {
+                    let id = Activity.shared.start(client, name); Activity.shared.finish(id, ok: false)
+                    let r = Reply.render("Otro agente espera una respuesta del usuario en un diálogo.", .needs(reason: "ocupado_por_permiso", next: "repite en un minuto"), repeats: repeated(prefix + "ocupado"))
+                    audit(session, name, target, "necesita_accion: ocupado_por_permiso", extra: ["cls": r.cls, "ms": Int(Date().timeIntervalSince(began) * 1000)])
+                    return ["content": textContent(r.text), "isError": r.isError]
+                }
+                toolQueue.lock()
+            }
+            waited = Date().timeIntervalSince(began)
+            CallNote.emptySearch = false
+        }
+        defer { if !free { toolQueue.unlock() } }
+        Activity.shared.touch(session: session)
+        let job = Activity.shared.start(client, name); var good = false
+        defer { Activity.shared.touch(session: session); Activity.shared.finish(job, ok: good) }
+        var extra: JSON = ["wait_ms": Int(waited * 1000)]
+        if let w = num(args, "window") { extra["win"] = Int(w) }
+        if let q = args["query"] as? String, !q.isEmpty { extra["q"] = redact(q, 60) }
+        do {
+            var content = try runTool(name, args, session: session, client: client)
+            let empty = !free && CallNote.emptySearch
+            good = true; succeeded(prefix)
+            extra["ms"] = Int(Date().timeIntervalSince(began) * 1000); extra["cls"] = empty ? "sin_coincidencias" : "ok"
+            audit(session, name, target, empty ? "sin_coincidencias" : "ok", extra: extra)
+            content += updateNotice(session)
+            return ["content": content, "isError": false]
+        } catch {
+            let message = (error as? ToolError)?.message ?? error.localizedDescription
+            let kind = (error as? ToolError)?.kind ?? .failure
+            var n = 0
+            if case .needs(let reason, _) = kind { n = repeated(prefix + reason) }
+            let r = Reply.render(message, kind, repeats: n)
+            extra["ms"] = Int(Date().timeIntervalSince(began) * 1000); extra["cls"] = r.cls; if !r.sub.isEmpty { extra["sub"] = r.sub }
+            // Los errores de Office pueden citar contenido del documento: de ellos solo se guarda la clase.
+            let detail = name.hasPrefix("office_") || ["word_write", "excel_write", "ppt_create"].contains(name) ? "error de Office" : redact(message, 400)
+            extra["err"] = detail
+            audit(session, name, target, r.cls == "necesita_accion" ? "necesita_accion: \(r.sub)" : "\(r.cls == "negado" ? "negado" : "error"): \(detail.prefix(160))", extra: extra)
+            return ["content": textContent(r.text), "isError": r.isError]
+        }
+    }
 }

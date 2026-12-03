@@ -4,7 +4,7 @@ import AppKit
 /// Una línea del registro general, dicha en palabras.
 struct LogEntry: Identifiable {
     let id: Int; let date: Date; let app: String; let action: String; let target: String; let outcome: String
-    var problem: Bool { outcome.hasPrefix("error") || ["negado", "sin respuesta", "sin identificar"].contains(outcome) }
+    var problem: Bool { ["error", "necesita_accion", "sin_coincidencias", "negado"].contains { outcome.hasPrefix($0) } || ["sin respuesta", "sin identificar"].contains(outcome) }
 }
 
 enum History {

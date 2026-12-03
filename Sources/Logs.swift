@@ -6,10 +6,17 @@ let logsDir = supportDir.appendingPathComponent("logs")
 enum SessionApps {
     private static let lock = NSLock()
     private static var names: [String: String] = [:]
+    private static var declared: [String: String] = [:]
+    static func client(_ s: String) -> String { lock.lock(); defer { lock.unlock() }; return declared[s] ?? "" }
+    /// Los agentes conectados, con la aplicación que macOS identificó en cada conexión.
+    static func agents() -> [(client: String, identity: String?)] {
+        lock.lock(); let all = declared; lock.unlock()
+        return all.sorted { $0.key < $1.key }.map { (client: $0.value, identity: Peers.get($0.key).permit) }.filter { !$0.client.isEmpty }
+    }
     static func set(_ session: String, host: String?, client: String) {
         let raw = host.map { "\($0) - \(client)" } ?? client
         let clean = String(raw.filter { $0.isLetter || $0.isNumber || " -_".contains($0) }.prefix(60)).trimmingCharacters(in: .whitespaces)
-        lock.lock(); names[session] = clean.isEmpty ? "desconocida" : clean; lock.unlock()
+        lock.lock(); names[session] = clean.isEmpty ? "desconocida" : clean; declared[session] = client; lock.unlock()
     }
     static func name(_ session: String) -> String { if session == "menu" { return "menu del driver" }; lock.lock(); defer { lock.unlock() }; return names[session] ?? "sin identificar" }
     private static var proxies: [String: String] = [:]
@@ -18,7 +25,9 @@ enum SessionApps {
         lock.lock(); defer { lock.unlock() }
         return proxies.map { (names[$0.key] ?? "sin identificar", $0.value.isEmpty ? nil : $0.value) }.sorted { $0.name < $1.name }
     }
-    static func forget(_ session: String) { lock.lock(); names[session] = nil; proxies[session] = nil; lock.unlock() }
+    static func initialized(_ s: String) -> Bool { lock.lock(); defer { lock.unlock() }; return names[s] != nil }
+    static func proxy(_ session: String) -> String? { lock.lock(); defer { lock.unlock() }; return proxies[session].flatMap { $0.isEmpty ? nil : $0 } }
+    static func forget(_ session: String) { lock.lock(); names[session] = nil; proxies[session] = nil; declared[session] = nil; lock.unlock() }
 }
 
 func appendLine(_ url: URL, _ line: Data) {

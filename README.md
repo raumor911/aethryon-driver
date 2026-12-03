@@ -13,6 +13,25 @@ Comando MCP (stdio): `~/.local/bin/aethryon-driver mcp`.
 ## Estado
 Experimental. Probado a mano en un solo equipo; varias funciones del menú y de navegadores no tienen prueba de uso real. Las barreras reducen riesgos, no los eliminan: úsalo bajo tu responsabilidad. Sin licencia publicada: todos los derechos reservados.
 
+## Cambios 0.95.0
+- **Aplicaciones** (Ajustes y panel de la barra de menú): las apps abiertas, además de los navegadores, con ícono, ventanas y reglas.
+- Por app, para todos los agentes: «Pregunta antes» (como hasta ahora), «Solo ver» o «Cerrada». En el panel, un interruptor la abre o la cierra.
+- Desglose por agente: «Según la app», «Ver siempre», «Controlar siempre» o «Bloqueado». «Siempre» desde Ajustes pide confirmación (Cancelar es la opción por defecto) y solo se ofrece a agentes conectados e identificados por macOS.
+- Una restricción pesa más que cualquier permiso anterior, y vale también para Office y para los mensajes entre agentes.
+- Las apps bloqueadas por política aparecen listadas y no se pueden abrir desde aquí.
+- `aethryon-driver layout CARPETA` dibuja estas vistas con datos de muestra, sin capturar la pantalla.
+- **Límites:** los permisos son por app y por agente, no por ventana (el desglose solo las lista). La regla solo cubre lo que pasa por Aethryon: un agente con terminal u otro controlador propio no queda limitado. El bloqueo por agente usa el nombre que declara el cliente; si se renombra, vuelve a pasar por el diálogo. Las apps que solo viven en la barra de menú no se listan. Las reglas se guardan en preferencias locales, que otro programa de la misma cuenta podría modificar.
+
+## Cambios 0.94.0
+- **Búsqueda en pantalla** (`query`): sin acentos ni mayúsculas; primero lo que tiene todas las palabras, luego alguna y, si nada, el esquema de la ventana. Nunca vuelve vacía sin ayuda.
+- **«Te falta un paso» ya no es error**: se responde `NO SE EJECUTÓ · necesita_accion` con motivo y siguiente paso; solo es error al repetirse 3 veces igual, ante una negativa o ante una falla. Evita que el cliente pause el servidor.
+- **Registro** con clase, motivo, duración, espera y búsqueda (sin correos ni parámetros de direcciones).
+- **«Permitir siempre» ligado a la aplicación** que macOS identifica (firma y, en intérpretes, lo que ejecutan). Los permisos permanentes anteriores dejan de valer: hay que volver a darlos una vez. Sin identidad verificable, la opción no aparece.
+- **Bloqueos** ampliados a más chats y consolas de modelos, con subdominios; atajos bloqueados en cualquier orden; se rechazan `javascript:` y `data:` aunque se escriban en dos pasos; más terminales, Atlas y apps instaladas desde Chrome.
+- `status` y `work` responden aunque haya un diálogo abierto; las demás avisan `ocupado_por_permiso`.
+- El puente se renueva solo tras actualizar la app.
+- **Prueba guiada** en Ajustes > Diagnóstico: recorre perfil, búsqueda, lectura y desplazamiento en tu navegador con una página local.
+
 ## Cambios 0.93.0
 - La instalación ya no espera por las marcas de Claude Code (reiniciar el driver no interrumpe sus conversaciones); sí por solicitudes y tareas de agentes conectados.
 - Cada conversación de Claude Code muestra además el nombre de su carpeta de proyecto (los ganchos envían solo el nombre, no la ruta).
@@ -94,7 +113,7 @@ Experimental. Probado a mano en un solo equipo; varias funciones del menú y de 
 - Quitar: `hermes mcp remove aeth`, borrar la app, el enlace `~/.local/bin/aethryon-driver`, la skill y la carpeta de datos.
 
 ## Permitir siempre
-El diálogo ofrece sesión, una vez o siempre. "Siempre" queda en `siempre.json` (por agente, nivel y app o sitio) y se revoca en el menú del ícono. El nombre del agente lo declara el propio agente; quien tenga terminal puede editar el archivo.
+El diálogo ofrece sesión, una vez o siempre. "Siempre" queda en `siempre.json` (por agente, nivel, app o sitio y la aplicación que macOS identificó al otro lado de la conexión) y se revoca en Ajustes > Permisos. El nombre lo declara el propio agente, pero ya no basta. Límite: quien pueda alterar el cliente o sus scripts, o editar el archivo, puede saltarlo.
 
 ## Tu Chrome con sesiones abiertas
 `app_*` sobre `com.google.Chrome` pide permiso por sitio, leído de la ventana activa. Un atajo o la barra de direcciones pueden cambiar de sitio; la siguiente acción vuelve a comprobarlo.

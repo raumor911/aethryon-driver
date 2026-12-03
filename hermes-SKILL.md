@@ -96,3 +96,17 @@ platforms: [macos]
 - `app_tree` admite `offset`; con `query` recorre páginas más largas.
 - En el navegador del driver: `browser_read` y `browser_scroll`.
 - Si te falta una herramienta que `status` lista, tu conversación usa una lista antigua: pide `/reload-mcp` o una conversación nueva.
+
+## Respuestas, búsqueda y permisos (0.94.0)
+- Una respuesta que empieza con `NO SE EJECUTÓ · necesita_accion` no es una falla: haz lo que dice `siguiente` (por ejemplo `app_tree`, `user_browser_find` o `window=<número>`) y no repitas la misma llamada antes de eso.
+- Una negativa del usuario o un bloqueo es definitivo: no lo rodees.
+- `query` ignora acentos y mayúsculas. Si el resultado dice «con alguna» o «Esquema de la ventana», no encontré lo exacto: usa menos palabras, `app_read` sin `ref` o `app_scroll`.
+- Para bajar usa `app_scroll`; `fn+down` y `fn+up` se entienden como página abajo y arriba.
+- `permiso_sin_respuesta` u `ocupado_por_permiso`: hay un diálogo esperando al usuario. No insistas; avísale o sigue con otra cosa.
+- «Permitir siempre» ahora depende de la aplicación que te ejecuta; si se actualiza, el usuario volverá a ver el diálogo.
+- `user_browser_open` sin `profile` no funciona si hay perfiles bloqueados; indica el perfil. `user_browser_find` necesita un sitio concreto (no `com`).
+
+## Apps que el usuario cierra o limita (0.95.0)
+- El usuario puede dejar una app en solo lectura, cerrarla o bloquearte a ti. `list_apps` lo marca: «(cerrada por el usuario)», «(bloqueada)», «(solo ver)».
+- «El usuario cerró…», «bloqueó esta app para ti» o «solo lectura» son decisiones suyas: no reintentes ni logres lo mismo por otra vía (terminal, otro controlador, AppleScript, archivos). Si la tarea lo necesita, díselo y espera.
+- En solo lectura usa `app_tree`, `app_read` o `app_screenshot`; no intentes clics ni teclas.

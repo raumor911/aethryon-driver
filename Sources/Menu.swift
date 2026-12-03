@@ -13,7 +13,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
         item.button?.target = self; item.button?.action = #selector(clicked); item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         panel = PanelController(rename: { [weak self] _ in self?.settings.open("Navegadores") },
                                 footer: { [weak self] name in self?.settings.open(name == "Ajustes" ? "General" : name) },
-                                openSettings: { screen in screen ? SystemPanes.screen() : SystemPanes.accessibility() })
+                                openSettings: { screen in screen ? SystemPanes.screen() : SystemPanes.accessibility() },
+                                openApp: { [weak self] id in self?.settings.model.openApps = [id]; self?.settings.open("Aplicaciones") })
         panel?.model.onChange = { [weak self] in self?.refresh() }
         settings.model.onChange = { [weak self] in self?.refresh() }
         settings.quit = { [weak self] in self?.quit() }

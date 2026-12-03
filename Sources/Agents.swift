@@ -121,17 +121,18 @@ enum Agents {
     static func send(_ to: String, session: String, client: String, _ message: String) throws -> String {
         let t = try target(to)
         guard let from = sender(client) else { throw ToolError("No reconozco qué agente eres (\(client)); no hay ruta de envío para ti.") }
+        try Policy.shared.checkApp(client, t.bundle, .act)
         let dest = familyOf(to.lowercased())
-        if !Policy.shared.route(from, dest) { throw ToolError("El usuario no ha habilitado el envío de \(from) a \(dest). No reintentes ni busques otra vía; él lo activa en Ajustes > Agentes del driver.") }
+        if !Policy.shared.route(from, dest) { throw ToolError(denied: "El usuario no ha habilitado el envío de \(from) a \(dest). No reintentes ni busques otra vía; él lo activa en Ajustes > Agentes del driver.") }
         let full = try compose(from: client, message)
         sent = sent.filter { Date().timeIntervalSince($0) < 3600 }
-        if sent.count >= hourlyLimit { throw ToolError("Límite de \(hourlyLimit) mensajes por hora entre agentes. Detente y avisa al usuario.") }
+        if sent.count >= hourlyLimit { throw ToolError(denied: "Límite de \(hourlyLimit) mensajes por hora entre agentes. Detente y avisa al usuario.") }
         let app = try running(t)
         show(t)
         if !isEmpty(try composer(app, t.webview)) { throw ToolError("La caja de \(t.name) ya tiene texto sin enviar. No lo toco.") }
         if !approve(t, SessionApps.name(session) == "sin identificar" ? client : SessionApps.name(session), full) {
             audit(session, "agent_send", t.name, "negado")
-            throw ToolError("El usuario negó (o no respondió) el mensaje. No reintentes ni busques otra vía.")
+            throw ToolError(denied: "El usuario negó (o no respondió) el mensaje. No reintentes ni busques otra vía.")
         }
         sent.append(Date())
         try Policy.shared.checkPaused()

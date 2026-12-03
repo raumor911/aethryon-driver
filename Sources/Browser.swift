@@ -128,11 +128,20 @@ final class Browser {
         let port = first.split(separator: ":").dropFirst().first
         return (host == "localhost" || host.contains(".")) && port.map({ Int($0) != nil }) ?? true && !first.contains("@") ? "https://" + t : t
     }
+    /// Un sitio concreto, no una terminación como "com" o "com.mx".
+    static func specific(_ host: String) -> Bool {
+        let p = host.split(separator: ".").map(String.init)
+        if host == "localhost" { return true }
+        if p.count < 2 { return false }
+        return !(p.count == 2 && p[1].count == 2 && ["com", "net", "org", "gob", "edu", "co"].contains(p[0]))
+    }
     static func checkURL(_ s: String) throws -> URL {
         let s = Browser.complete(s)
-        guard let u = URL(string: s), ["http", "https"].contains(u.scheme?.lowercased() ?? ""), let h = u.host?.lowercased() else { throw ToolError("Solo direcciones http o https completas.") }
-        if !Policy.shared.allowed(site: h) { throw ToolError("El usuario bloqueó el sitio \(h) desde el menú del driver. No busques otra vía.") }
-        if blockedHosts.contains(where: { h == $0 || h.hasSuffix("." + $0) }) { throw ToolError("El sitio \(h) está bloqueado por política.") }
+        guard let u = URL(string: s), ["http", "https"].contains(u.scheme?.lowercased() ?? ""), var h = u.host?.lowercased() else { throw ToolError("Solo direcciones http o https completas.") }
+        while h.hasSuffix(".") { h.removeLast() }
+        if !Policy.shared.allowed(site: h) { throw ToolError(denied: "El usuario bloqueó el sitio \(h) desde el menú del driver. No busques otra vía.") }
+        let route = (h.hasPrefix("www.") ? String(h.dropFirst(4)) : h) + u.path.lowercased()
+        if blockedHosts.contains(where: { h == $0 || h.hasSuffix("." + $0) }) || blockedPaths.contains(where: { route == $0 || route.hasPrefix($0 + "/") }) { throw ToolError(denied: "El sitio \(h) está bloqueado por política.") }
         return u
     }
     private func waitLoad() {

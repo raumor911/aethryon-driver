@@ -76,6 +76,21 @@ final class PanelModel: ObservableObject {
     func stop(_ c: ConnectedAgent) { c.apps.forEach { Policy.shared.stop(agent: $0, true) }; refresh() }
     @Published var scanned = false
     private var scanning = false
+    @Published var apps: [AppRow] = []
+    @Published var appsExpanded = UserDefaults.standard.bool(forKey: "panelAppsAbierto")
+    private var scanningApps = false
+    func toggleApps() { appsExpanded.toggle(); UserDefaults.standard.set(appsExpanded, forKey: "panelAppsAbierto") }
+    func toggle(app r: AppRow) {
+        Policy.shared.toggleAppClosed(r.id)
+        let c = SessionApps.agents(); apps = apps.map { AppScan.row($0.id, name: $0.name, windows: $0.windows, running: $0.running, connected: c) }
+    }
+    private func scanApps() {
+        if scanningApps { return }; scanningApps = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let r = AppScan.read()
+            DispatchQueue.main.async { guard let me = self else { return }; me.apps = r.rows; me.scanningApps = false }
+        }
+    }
     var onChange: () -> Void = {}
 
     func refresh() {
@@ -107,7 +122,7 @@ final class PanelModel: ObservableObject {
         let listed = Set(agents.map(who))
         let idle = Set(SessionApps.connected().map(\.name)).filter { $0 != "sin identificar" && !listed.contains("\(origin($0).agent)|\(origin($0).app ?? "")") }
         connected = Dictionary(grouping: idle) { friendlyAgent($0) }.map { ConnectedAgent(id: $0.key, apps: $0.value) }.sorted { $0.id < $1.id }
-        scan()
+        scan(); scanApps()
     }
     /// Identificar ventanas puede tardar: fuera del hilo principal. El panel muestra lo abierto y lo bloqueado.
     private func scan() {
@@ -136,6 +151,7 @@ struct PanelView: View {
     var rename: (String) -> Void = { _ in }
     var footer: (String) -> Void = { _ in }
     var openSettings: (Bool) -> Void = { _ in }
+    var openApp: (String) -> Void = { _ in }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 9) {
@@ -207,6 +223,7 @@ struct PanelView: View {
                     }
                 }
             }.frame(height: listHeight)
+            applications
             GlassGroup(spacing: 0) { HStack(spacing: 8) {
                 ForEach([("Permisos", "checkmark.shield"), ("Agentes", "arrow.triangle.branch"), ("Registros", "doc.text"), ("Ajustes", "gearshape")], id: \.0) { f in
                     Button { footer(f.0) } label: { VStack(spacing: 3) { Image(systemName: f.1).font(.system(size: 13)); Text(f.0).font(.system(size: 11)) }.frame(maxWidth: .infinity) }.buttonStyle(Pill(radius: 18))
@@ -216,7 +233,44 @@ struct PanelView: View {
         .padding(16).frame(width: 372)
         .animation(Brand.motion(.spring(response: 0.45, dampingFraction: 0.85)), value: model.agents.map(\.id) + model.connected.map(\.id))
     }
-    private var listHeight: CGFloat { min(300, max(0, CGFloat(model.browsers.reduce(0) { $0 + 1 + (model.expanded ? $1.profiles.count : 0) }) * (model.expanded ? 45 : 38))) }
+    @ViewBuilder private var applications: some View {
+        HStack {
+            caption("Aplicaciones")
+            Spacer()
+            if !model.apps.isEmpty {
+                Button { withAnimation(Brand.motion(.spring(response: 0.4, dampingFraction: 0.85))) { model.toggleApps() } } label: {
+                    HStack(spacing: 4) { Text(model.appsExpanded ? "Compactar" : "Cambiar acceso"); Image(systemName: model.appsExpanded ? "chevron.up" : "chevron.down").font(.system(size: 9, weight: .bold)) }
+                        .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                }.buttonStyle(.plain).padding(.top, 4)
+            }
+        }
+        if model.apps.isEmpty { Text("Leyendo aplicaciones…").font(.system(size: 12)).foregroundStyle(.secondary) }
+        else if !model.appsExpanded {
+            HStack(spacing: 8) {
+                HStack(spacing: 4) { ForEach(model.apps.filter { $0.running && $0.mode != .closed }.prefix(7)) { r in AppIcon(bundle: r.id, size: 18).help(r.name) } }
+                Spacer(minLength: 8)
+                Text(appsSummary(model.apps)).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+            }.frame(height: 26)
+        } else {
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(model.apps) { r in
+                        HStack(spacing: 10) {
+                            AppIcon(bundle: r.id, size: 20)
+                            Button { openApp(r.id) } label: {
+                                HStack(spacing: 6) {
+                                    VStack(alignment: .leading, spacing: 1) { Text(r.name).font(.system(size: 13, weight: .semibold)).lineLimit(1); Text(appSummary(r)).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail) }
+                                    Spacer(minLength: 4); Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
+                                }.contentShape(Rectangle())
+                            }.buttonStyle(.plain).help("Ver ventanas y permisos por agente")
+                            Switch(on: r.mode != .closed, label: "Acceso a \(r.name)", states: ("abierta", "cerrada")) { model.toggle(app: r) }
+                        }.frame(height: 42)
+                    }
+                }
+            }.frame(height: min(210, CGFloat(model.apps.count) * 42))
+        }
+    }
+    private var listHeight: CGFloat { min(model.appsExpanded ? 190 : 300, max(0, CGFloat(model.browsers.reduce(0) { $0 + 1 + (model.expanded ? $1.profiles.count : 0) }) * (model.expanded ? 45 : 38))) }
     private func compact(_ b: BrowserRow) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "globe").frame(width: 16).foregroundStyle(.secondary)
@@ -248,12 +302,13 @@ final class PanelController: NSObject, NSPopoverDelegate {
     let model = PanelModel()
     private let popover = NSPopover()
     private var timer: Timer?
-    init(rename: @escaping (String) -> Void, footer: @escaping (String) -> Void, openSettings: @escaping (Bool) -> Void) {
+    init(rename: @escaping (String) -> Void, footer: @escaping (String) -> Void, openSettings: @escaping (Bool) -> Void, openApp: @escaping (String) -> Void) {
         super.init()
         let host = NSHostingController(rootView: PanelView(model: model))
         host.rootView = PanelView(model: model, rename: { [weak self] id in self?.popover.performClose(nil); rename(id) },
                                   footer: { [weak self] name in self?.popover.performClose(nil); footer(name) },
-                                  openSettings: { [weak self] screen in self?.popover.performClose(nil); openSettings(screen) })
+                                  openSettings: { [weak self] screen in self?.popover.performClose(nil); openSettings(screen) },
+                                  openApp: { [weak self] id in self?.popover.performClose(nil); openApp(id) })
         host.sizingOptions = [.preferredContentSize]
         popover.contentViewController = host; popover.behavior = .transient; popover.delegate = self
     }

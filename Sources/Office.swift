@@ -20,7 +20,7 @@ enum Office {
         if u.pathComponents.contains(where: { $0.hasPrefix(".") }) { throw ToolError("No se usan archivos ni carpetas ocultas.") }
         if !(u.path.hasPrefix(home + "/") || u.path.hasPrefix("/Volumes/")) { throw ToolError("Solo archivos dentro de tu carpeta personal o de un volumen.") }
         if u.path.hasPrefix(lib) && !["Mobile Documents/", "CloudStorage/", "Group Containers/UBF8T346G9.Office/"].contains(where: { u.path.hasPrefix(lib + $0) }) {
-            throw ToolError("Las carpetas internas de ~/Library están bloqueadas.")
+            throw ToolError(denied: "Las carpetas internas de ~/Library están bloqueadas.")
         }
         return (u, k)
     }
@@ -295,9 +295,10 @@ let officeTools: [JSON] = [
     tool("office_export_pdf", "Exporta un archivo de Office a un PDF nuevo (en Excel, la hoja activa).", ["path": "string", "out": "string"], required: ["path"])
 ]
 
-func runOffice(_ name: String, _ a: JSON, need: (Access, String, String) throws -> Void) throws -> [JSON] {
+func runOffice(_ name: String, _ a: JSON, need: (Access, String, String) throws -> Void, app: (Access, String) throws -> Void) throws -> [JSON] {
     let f = try Office.path(try str(a, "path"))
     func allow(_ access: Access, _ u: URL) throws {
+        try app(access, f.kind == .word ? "com.microsoft.Word" : f.kind == .excel ? "com.microsoft.Excel" : "com.microsoft.Powerpoint")   // si cerraste la app, tampoco por aquí
         let dir = u.deletingLastPathComponent().path
         try need(access, "office:\(dir)", "documentos de Office en la carpeta \((dir as NSString).abbreviatingWithTildeInPath)")
     }

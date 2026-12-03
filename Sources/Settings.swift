@@ -9,8 +9,9 @@ struct SiteRow: Identifiable { var id: String { host }; let host: String; let ta
 
 /// Un permiso permanente ("agente|NIVEL|destino") dicho en palabras.
 func describeGrant(_ key: String, profile: (String) -> String = { Labels.custom($0) ?? $0 }) -> GrantItem {
-    let p = key.split(separator: "|", maxSplits: 2).map(String.init)
-    guard p.count == 3 else { return GrantItem(id: key, agent: "?", level: "?", what: key) }
+    let p = key.split(separator: "|", maxSplits: 3).map(String.init)
+    guard p.count >= 3 else { return GrantItem(id: key, agent: "?", level: "?", what: key) }
+    let unbound = p.count == 3 ? " · anterior, sin ligar a una app: ya no vale" : ""
     let t = p[2].split(separator: ":", maxSplits: 1).map(String.init), rest = t.count == 2 ? t[1] : ""
     func browser(_ k: String) -> String { browserApps.values.first { $0.key == k }?.name ?? k }
     var what = p[2]
@@ -30,7 +31,7 @@ func describeGrant(_ key: String, profile: (String) -> String = { Labels.custom(
     case "office": what = "Office en \((rest as NSString).abbreviatingWithTildeInPath)"
     default: break
     }
-    return GrantItem(id: key, agent: friendlyAgent(p[0]), level: p[1] == Access.act.rawValue ? "Controlar" : "Ver", what: what)
+    return GrantItem(id: key, agent: friendlyAgent(p[0]) + unbound, level: p[1] == Access.act.rawValue ? "Controlar" : "Ver", what: what)
 }
 
 enum SystemPanes {
@@ -45,11 +46,13 @@ enum SystemPanes {
 }
 
 final class SettingsModel: ObservableObject {
-    static let tabs: [(name: String, icon: String)] = [("General", "gearshape"), ("Navegadores", "globe"), ("Distintivos", "tag"), ("Agentes", "arrow.triangle.branch"), ("Permisos", "checkmark.shield"), ("Registros", "doc.text"), ("Diagnóstico", "stethoscope")]
+    static let tabs: [(name: String, icon: String)] = [("General", "gearshape"), ("Navegadores", "globe"), ("Aplicaciones", "square.grid.2x2"), ("Distintivos", "tag"), ("Agentes", "arrow.triangle.branch"), ("Permisos", "checkmark.shield"), ("Registros", "doc.text"), ("Diagnóstico", "stethoscope")]
     let live: Bool
     @Published var tab = "General"
     @Published var paused = false
     @Published var loginOn = false
+    @Published var guided = ""
+    @Published var guiding = false
     @Published var loginText = ""
     @Published var loginNeedsApproval = false
     @Published var noticesOn = true
@@ -77,6 +80,11 @@ final class SettingsModel: ObservableObject {
     @Published var driverOpen = false
     @Published var browsers: [BrowserRow] = []
     @Published var scanned = false
+    @Published var apps: [AppRow] = []
+    @Published var lockedApps: [String] = []
+    @Published var appsScanned = false
+    @Published var openApps: Set<String> = []
+    private var scanningApps = false
     @Published var sites: [String: [SiteRow]] = [:]
     @Published var siteNotes: [String: String] = [:]
     @Published var blockedElsewhere: [String] = []
@@ -112,6 +120,7 @@ final class SettingsModel: ObservableObject {
             .filter { $0.pathExtension == "log" }.sorted { ($0.modified ?? .distantPast) > ($1.modified ?? .distantPast) }
             .prefix(20).map { LogItem(id: $0, name: $0.deletingPathExtension().lastPathComponent, when: $0.modified.map(when.string(from:)) ?? "") }
         if tab == "Navegadores" { scan() }
+        if tab == "Aplicaciones" { scanApps() }
         if tab == "Registros" { readHistory() }
         if tab == "Agentes" { detectClients() }
         if tab == "Diagnóstico" { measure() }
@@ -149,6 +158,27 @@ final class SettingsModel: ObservableObject {
             DispatchQueue.main.async { guard let me = self else { return }; me.browsers = rows; me.scanned = true; me.scanning = false }
         }
     }
+    private func scanApps() {
+        if scanningApps { return }; scanningApps = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let r = AppScan.read()
+            DispatchQueue.main.async { guard let me = self else { return }; me.apps = r.rows; me.lockedApps = r.locked; me.appsScanned = true; me.scanningApps = false }
+        }
+    }
+    func set(app r: AppRow, mode: AppMode) { apply { Policy.shared.setAppMode(r.id, mode); self.patchApps() } }
+    /// Conceder «siempre» desde aquí pide la misma confirmación que el diálogo.
+    func set(app r: AppRow, agent g: AppAgent, rule: AppRule) {
+        guard live, rule != g.rule else { return }
+        if rule == .view || rule == .control {
+            let a = NSAlert(); a.messageText = "Permitir siempre que \(g.label) \(rule == .control ? "controle" : "vea") \(r.name)"
+            a.informativeText = rule == .control ? "Podrá hacer clic y escribir en esa app sin volver a preguntarte, hasta que lo quites." : "Podrá leer sus ventanas sin volver a preguntarte, hasta que lo quites."
+            a.addButton(withTitle: "Cancelar"); a.addButton(withTitle: "Permitir").keyEquivalent = ""
+            NSApp.activate(ignoringOtherApps: true)
+            guard a.runModal() == .alertSecondButtonReturn else { return }
+        }
+        apply { Policy.shared.setAppRule(g.client, r.id, identity: g.identity, rule); self.patchApps() }
+    }
+    private func patchApps() { let c = SessionApps.agents(); apps = apps.map { AppScan.row($0.id, name: $0.name, windows: $0.windows, running: $0.running, connected: c) } }
     /// Dominios abiertos. macOS puede pedir permiso de Automatización la primera vez.
     func loadSites() {
         guard live, !sitesLoading else { return }; sitesLoading = true
@@ -187,6 +217,15 @@ final class SettingsModel: ObservableObject {
     func diagnose() {
         guard live else { return }
         DispatchQueue.global().async { [weak self] in let t = Diagnostics.report(); DispatchQueue.main.async { self?.report = t } }
+    }
+    /// Tu clic es la autorización: abre una página sintética en tu navegador y comprueba el recorrido completo.
+    func guidedTest() {
+        guard live, !guiding else { return }
+        guiding = true; guided = "Probando… no cambies la pestaña de prueba."
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let t = GuidedTest.run()
+            DispatchQueue.main.async { self?.guided = t; self?.guiding = false }
+        }
     }
     func saveReport() {
         let u = supportDir.appendingPathComponent("diagnostico.txt")
@@ -364,6 +403,7 @@ struct SettingsView: View {
     @ViewBuilder private var pane: some View {
         switch model.tab {
         case "Navegadores": browsers
+        case "Aplicaciones": applications
         case "Distintivos": badges
         case "Agentes": agents
         case "Permisos": permissions
@@ -433,6 +473,56 @@ struct SettingsView: View {
                 }
             }.font(.system(size: 12)).padding(.vertical, 8)
         }
+    }
+
+    @ViewBuilder private var applications: some View {
+        title("Aplicaciones", "Las apps abiertas, además de los navegadores. «Pregunta antes» sigue pidiendo tu permiso; «Solo ver» y «Cerrada» valen para todos y pesan más que cualquier permiso anterior.")
+        if model.apps.isEmpty { Text(model.appsScanned ? "No hay otras aplicaciones abiertas." : "Leyendo aplicaciones…").foregroundStyle(.secondary) }
+        ForEach(model.apps) { r in
+            Card {
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack(spacing: 12) {
+                        AppIcon(bundle: r.id, size: 28)
+                        VStack(alignment: .leading, spacing: 2) { Text(r.name).font(.system(size: 13, weight: .semibold)).lineLimit(1); Text(appSummary(r)).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                        Spacer(minLength: 0)
+                    }
+                    Chips(options: r.viewOnly ? [(AppMode.ask, "Pregunta antes"), (.closed, "Cerrada")] : [(AppMode.ask, "Pregunta antes"), (.view, "Solo ver"), (.closed, "Cerrada")], selected: r.mode) { model.set(app: r, mode: $0) }.padding(.leading, 40)
+                }.padding(.vertical, 10)
+                Divider()
+                DisclosureGroup(isExpanded: Binding(get: { model.openApps.contains(r.id) }, set: { open in if open { model.openApps.insert(r.id) } else { model.openApps.remove(r.id) } })) { appDetail(r) } label: { Text("Desglose: ventanas y permisos por agente") }
+                    .font(.system(size: 12)).padding(.vertical, 8)
+            }
+        }
+        if !model.lockedApps.isEmpty {
+            Caption(text: "Bloqueadas por política (\(model.lockedApps.count))")
+            Card { Text(model.lockedApps.joined(separator: ", ")).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true).padding(.vertical, 9); Text("Agentes, ajustes, contraseñas y terminales. Ningún agente puede verlas ni controlarlas.").font(.system(size: 11)).foregroundStyle(.secondary).padding(.bottom, 9) }
+        }
+    }
+
+    @ViewBuilder private func appDetail(_ r: AppRow) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Caption(text: "Ventanas")
+            if r.windows.isEmpty { Text(r.running ? "No muestra ventanas con título." : "La app no está abierta.").font(.system(size: 11)).foregroundStyle(.secondary).padding(.vertical, 4) }
+            ForEach(Array(r.windows.prefix(12).enumerated()), id: \.offset) { _, w in Text(w).font(.system(size: 12)).lineLimit(1).truncationMode(.middle).padding(.vertical, 3) }
+            if r.windows.count > 12 { Text("…y \(r.windows.count - 12) más").font(.system(size: 11)).foregroundStyle(.secondary) }
+            Caption(text: "Por agente").padding(.top, 4)
+            if r.mode == .closed { Text("La app está cerrada para todos; estas reglas vuelven a valer al abrirla.").font(.system(size: 11)).foregroundStyle(.secondary).padding(.vertical, 4) }
+            if r.agents.isEmpty { Text("Ningún agente conectado ahora. Aparecen aquí al conectarse.").font(.system(size: 11)).foregroundStyle(.secondary).padding(.vertical, 6) }
+            ForEach(r.agents) { g in
+                Line(title: g.label, sub: agentNote(g)) {
+                    Picker("Permiso de \(g.label) en \(r.name)", selection: Binding(get: { g.rule }, set: { model.set(app: r, agent: g, rule: $0) })) {
+                        Text("Según la app").tag(AppRule.ask)
+                        if g.identity != nil || g.rule == .view { Text("Ver siempre").tag(AppRule.view) }
+                        if (g.identity != nil && !r.viewOnly && r.mode != .view) || g.rule == .control { Text("Controlar siempre").tag(AppRule.control) }
+                        Text("Bloqueado").tag(AppRule.blocked)
+                    }.labelsHidden().fixedSize()
+                }
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+    private func agentNote(_ g: AppAgent) -> String {
+        if !g.connected { return "sin conexión ahora" }
+        return g.identity == nil ? "conectado · para recordarle permisos, reinicia ese agente" : "conectado · identificado por macOS"
     }
 
     @ViewBuilder private var badges: some View {
@@ -542,6 +632,11 @@ struct SettingsView: View {
         title("Diagnóstico", "Estado y consumo. La actividad está en Registros.")
         Caption(text: "Actividad y consumo")
         Card { VStack(alignment: .leading, spacing: 4) { Text(model.counters); ForEach(model.usage, id: \.self) { Text($0) } }.font(.system(size: 11.5).monospacedDigit()).padding(.vertical, 10) }
+        Caption(text: "Prueba guiada en tu navegador")
+        Card { VStack(alignment: .leading, spacing: 8) {
+            Line(title: "Probar el recorrido completo", sub: "Abre una página de prueba local en tu navegador y comprueba perfil, búsqueda, lectura y desplazamiento.") { Button(model.guiding ? "Probando…" : "Probar en mi Chrome") { model.guidedTest() }.buttonStyle(Pill()).disabled(model.guiding) }
+            if !model.guided.isEmpty { Text(model.guided).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).padding(.bottom, 8) }
+        } }
         Caption(text: "Informe")
         Card { Text(model.report.isEmpty ? "Revisando…" : model.report).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).padding(.vertical, 10).fixedSize(horizontal: false, vertical: true) }
         HStack { Button("Actualizar") { model.diagnose() }.buttonStyle(Pill()); Button("Guardar y abrir") { model.saveReport() }.buttonStyle(Pill()); Spacer() }

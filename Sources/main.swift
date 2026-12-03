@@ -7,6 +7,7 @@ signal(SIGPIPE, SIG_IGN)
 /// Prueba local del motor de navegador contra una página sintética servida en 127.0.0.1.
 func selftest(_ url: String) -> Int32 {
     auditEnabled = false
+    Policy.shared.alwaysURL = URL(fileURLWithPath: NSTemporaryDirectory() + "aeth-selftest-siempre-\(getpid()).json")   // nunca tus permisos reales
     let b = Browser.shared; b.headless = true
     b.profileDir = NSTemporaryDirectory() + "aeth-selftest-\(getpid())"
     var failures = 0
@@ -38,7 +39,7 @@ func selftest(_ url: String) -> Int32 {
         check("rechaza file://", fails { _ = try Browser.checkURL("file:///etc/hosts") })
         check("rechaza sitio bloqueado", fails { _ = try Browser.checkURL("https://claude.ai/x") })
         let p = Policy.shared
-        check("sin permiso permanente por defecto", !p.isAlways("agente-de-prueba", .read, "app:x"))
+        check("sin permiso permanente por defecto", !p.isAlways("agente-de-prueba", .read, "app:x", identity: "local:x:1"))
         check("Office rechaza macros", fails { _ = try Office.path("~/Documents/a.docm") })
         check("Office rechaza rutas internas", fails { _ = try Office.path("~/Library/Preferences/a.xlsx") })
         check("Office rechaza salir de la carpeta personal", fails { _ = try Office.path("~/../../etc/a.csv") })
@@ -94,7 +95,78 @@ func selftest(_ url: String) -> Int32 {
         let area = NSSize(width: 1000, height: 700), chip = NSSize(width: 120, height: 27)
         check("esquinas del distintivo", Corner.bottomLeft.origin(window: area, chip: chip) == NSPoint(x: 12, y: 12) && Corner.topRight.origin(window: area, chip: chip) == NSPoint(x: 868, y: 577) && Corner.topLeft.origin(window: NSSize(width: 60, height: 50), chip: chip).y == 0)
         check("distintivo solo en uso", Overlay.visible(.always, busy: false) && Overlay.visible(.inUse, busy: true) && !Overlay.visible(.inUse, busy: false))
-        let grant = describeGrant("hermes-agent|CONTROLAR|sitio:chrome:blog.sitio.test#chrome/Profile 3", profile: { _ in "Blog" })
+        // 0.94.0 · búsqueda
+        let rows = ["AXHeading Entradas ", "AXLink Editar entrada ", "AXStaticText  Publicar el 07 de diciembre · Programada", "AXButton Opciones de publicación ", "AXStaticText  " + String(repeating: "texto largo ", count: 15) + "conclusión", "AXStaticText  Bloque: Párrafo Ñandú"]
+        let marks = [true, true, false, true, false, false]
+        func found(_ q: String) -> (String, [Int]) { let r = Search.pick(rows, outline: marks, query: q); return (r.mode.rawValue, r.indices) }
+        check("búsqueda: varias palabras sin orden", found("publicar programada") == ("todas", [2]) && found("07 diciembre") == ("todas", [2]))
+        check("búsqueda: sin acentos ni mayúsculas", found("PUBLICACION") == ("todas", [3]) && found("nandu") == ("todas", [5]))
+        check("búsqueda: parcial y esquema, nunca vacía", found("editar diciembre") == ("cualquiera", [1, 2]) && found("de xyzzy") == ("esquema", [0, 1, 3]) && found("").1.count == rows.count)
+        check("búsqueda: muestra lo que está más allá del recorte", Search.snippet(rows[4], query: "conclusion").contains("conclusión"))
+        // 0.94.0 · respuestas y registro
+        let need = ErrorKind.needs(reason: "referencia", next: "app_tree")
+        check("lo que falta no es error hasta repetirse", !Reply.render("x", need, repeats: 1).isError && Reply.render("x", need, repeats: 3).isError && Reply.render("x", .denied, repeats: 1).isError && Reply.render("x", .failure, repeats: 1).isError)
+        let clean = redact("escribir a ana@ejemplo.test en https://a.test/x?token=abcdef\nfin", 200)
+        check("registro sin correos ni parámetros", !clean.contains("ana@") && !clean.contains("abcdef") && !clean.contains("\n"))
+        check("título: distingue sin respuesta de sin título", Computer.settle([{ nil }, { "T" }]) == ("T", false) && Computer.settle([{ nil }, { nil }]) == ("", true) && Computer.settle([{ "" }]) == ("", false))
+        // 0.94.0 · teclado
+        check("fn+flecha se entiende", Computer.canonicalKey("fn+down").key == "pagedown" && Computer.canonicalKey("fn+up").key == "pageup")
+        func perms(_ l: [String]) -> [[String]] { l.count < 2 ? [l] : l.indices.flatMap { i in perms(Array(l[..<i] + l[(i + 1)...])).map { [l[i]] + $0 } } }
+        check("atajos bloqueados en cualquier orden", ["cmd+alt+i", "cmd+shift+c", "cmd+alt+shift+i", "cmd+q"].allSatisfy { perms($0.split(separator: "+").map(String.init)).allSatisfy { Computer.blockedInBrowser($0.joined(separator: "+")) } } && Computer.blockedInBrowser("option+command+j") && !Computer.blockedInBrowser("cmd+alt+shift+m") && !Computer.blockedInBrowser("cmd+a"))
+        check("direcciones peligrosas", Computer.dangerousAddress("  JavaScript:alert(1)") && Computer.dangerousAddress("data:text/html,x") && !Computer.dangerousAddress("https://a.test/javascript:"))
+        // 0.94.0 · sitios
+        func blocked(_ u: String) -> Bool { fails { _ = try Browser.checkURL(u) } }
+        check("modelos bloqueados con variantes", ["https://claude.ai./x", "https://CLAUDE.AI/x", "https://a.claude.ai/x", "https://gemini.google.com/app", "https://x.com/i/grok", "https://github.com/copilot/c/1", "https://www.huggingface.co/chat"].allSatisfy(blocked))
+        check("sin bloquear de más", !["https://noclaude.ai/", "https://x.com/home", "https://github.com/copilotx", "https://google.com/"].contains(where: blocked))
+        Policy.shared.setSite("bloqueado.test", allow: false)
+        check("bloqueo del usuario cubre subdominios", blocked("https://a.bloqueado.test/") && blocked("https://bloqueado.test./"))
+        Policy.shared.setSite("bloqueado.test", allow: true)
+        check("pedir una pestaña exige un sitio concreto", Browser.specific("sitio.test") && Browser.specific("blog.sitio.com.mx") && Browser.specific("localhost") && !Browser.specific("com") && !Browser.specific("com.mx") && !Browser.specific("co.uk"))
+        check("apps instaladas desde Chrome y otras terminales bloqueadas", isBlocked("com.google.Chrome.app.abcdef") && isBlocked("org.alacritty") && isBlocked("com.openai.atlas") && viewOnlyBundles.contains("com.microsoft.VSCodeInsiders") && !isBlocked("com.apple.TextEdit"))
+        // 0.94.0 · identidad
+        let signed = CodeInfo(identifier: "com.ejemplo.agente", team: "ABC123", cdhash: "11", valid: true), local = CodeInfo(identifier: "py", team: nil, cdhash: "22", valid: true)
+        func key(_ n: String, _ c: CodeInfo?, _ a: [String] = []) -> String? { Identity.key(launcherName: n, launcher: c, args: a, host: nil) }
+        check("sin firma válida o con shell no hay «siempre»", key("zsh", signed) == nil && key("agente", nil) == nil && key("agente", CodeInfo(identifier: "x", team: nil, cdhash: "1", valid: false)) == nil)
+        check("un intérprete cuenta también lo que ejecuta", key("python3.14", local, ["py", "-c", "a"]) != key("python3.14", local, ["py", "-c", "b"]) && key("python3.14", local, ["py", "-c", "a"]) == key("python3.14", local, ["py", "-c", "a"]) && key("agente", signed, ["x"]) == "ABC123:com.ejemplo.agente" && Identity.key(launcherName: "a", launcher: CodeInfo(identifier: "a|b", team: "T", cdhash: "", valid: true), args: [], host: signed)?.contains("|") == false)
+        check("permiso antiguo sin identidad ya no vale", describeGrant("hermes-agent|VER|app:com.ejemplo", profile: { _ in "" }).agent.contains("ya no vale") && !p.isAlways("hermes-agent", .read, "app:com.ejemplo", identity: nil))
+        var anon = "x"
+        func rpc(_ s: String, _ m: String, _ params: JSON) -> JSON { handleRPC(["id": 1, "method": m, "params": params], session: s, client: &anon) ?? [:] }
+        let early = rpc("st1", "tools/call", ["name": "status"])
+        let first = rpc("st1", "initialize", ["clientInfo": ["name": "uno"]]), again = rpc("st1", "initialize", ["clientInfo": ["name": "dos"]])
+        check("initialize obligatorio y único", early["error"] != nil && first["result"] != nil && again["error"] != nil && SessionApps.name("st1") == "uno")
+        SessionApps.forget("st1")
+        Hooks.apply(event: "PreToolUse", key: "tope0")
+        for i in 1..<30 { Hooks.apply(event: "PreToolUse", key: "tope\(i)") }
+        check("tope de marcas de ganchos", Activity.shared.snapshot().tasks.filter { $0.session.hasPrefix("claude:") }.count <= 12)
+        for i in 0..<30 { Hooks.apply(event: "Stop", key: "tope\(i)") }
+        // 0.94.0 · página de la prueba guiada
+        let g94 = try GuidedTest.serve("0a1b2c3d"); _ = try b.open(g94.url)
+        let gtext = try b.fullText(); g94.stop()
+        check("la página de la prueba guiada se sirve y se lee", gtext.contains("FIN-DE-PAGINA-0a1b2c3d") && gtext.contains("07 de diciembre") && !gtext.contains("clave-ficticia-0a1b2c3d"))
+        // 0.95.0 · aplicaciones
+        let fake = "com.ejemplo.prueba-apps", target = "app:com.ejemplo.prueba-apps"
+        func refused(_ access: Access, _ s: String = "ap1", _ c: String = "cliente-prueba") -> Bool { fails { try p.require(s, client: c, access, target: target, label: "x") } }
+        check("restricciones por app", Policy.appRefusal(mode: .closed, agentBlocked: false, access: .read) != nil && Policy.appRefusal(mode: .view, agentBlocked: false, access: .act) != nil && Policy.appRefusal(mode: .view, agentBlocked: false, access: .read) == nil && Policy.appRefusal(mode: .ask, agentBlocked: true, access: .read) != nil && Policy.appRefusal(mode: .ask, agentBlocked: false, access: .act) == nil)
+        Peers.set("ap1", Peer(permit: "local:x:1"))
+        check("sin identidad no se recuerda desde ajustes", !p.setAppRule("cliente-prueba", fake, identity: nil, .control) && p.appRule("cliente-prueba", fake, identity: nil) == .ask)
+        let set = p.setAppRule("cliente-prueba", fake, identity: "local:x:1", .control)
+        check("controlar siempre desde ajustes vale solo para esa aplicación", set && !refused(.act) && !refused(.read) && p.appRule("cliente-prueba", fake, identity: "local:x:1") == .control && p.appRule("cliente-prueba", fake, identity: "local:otro:2") == .ask && p.appRule("otro", fake, identity: "local:x:1") == .ask)
+        p.setAppMode(fake, .view)
+        check("solo ver pesa más que un permiso anterior", refused(.act) && !refused(.read))
+        p.toggleAppClosed(fake)
+        check("cerrada niega todo", refused(.read) && refused(.act) && fails { try Computer.shared.ensureAllowed(fake, "x") })
+        p.toggleAppClosed(fake)
+        check("reabrir devuelve lo que había", p.appMode(fake) == .view)
+        p.setAppMode(fake, .ask)
+        p.setAppRule("cliente-prueba", fake, identity: "local:x:1", .blocked)
+        check("bloquear a un agente borra su permiso y no toca a otros", refused(.read) && !p.isAlways("cliente-prueba", .read, target, identity: "local:x:1") && !p.appBlocked("otro", fake) && p.appsWithDecision().contains(fake) && AppScan.agents(fake, connected: []).map(\.rule) == [.blocked])
+        p.setAppRule("cliente-prueba", fake, identity: "local:x:1", .ask); Peers.forget("ap1")
+        check("quitar la regla deja la app como estaba", !p.appBlocked("cliente-prueba", fake) && !p.appsWithDecision().contains(fake) && AppScan.agents(fake, connected: [("cliente-prueba", nil)]).map(\.rule) == [.ask])
+        check("controlar siempre no aplica a apps de solo ver", !p.setAppRule("cliente-prueba", vsCode, identity: "local:x:1", .control))
+        var kept = UserDefaults.standard.dictionary(forKey: "appsModoAntes") ?? [:]; kept[fake] = nil; UserDefaults.standard.set(kept, forKey: "appsModoAntes")
+        let demoApp = AppRow(id: fake, name: "x", mode: .closed, viewOnly: false, windows: ["a", "b"], running: true, agents: [])
+        check("resumen de apps en una línea", appSummary(demoApp) == "2 ventanas · cerrada a los agentes" && appsSummary([demoApp]) == "1 abierta · 1 cerrada")
+        let grant = describeGrant("hermes-agent|CONTROLAR|sitio:chrome:blog.sitio.test#chrome/Profile 3|local:x:1", profile: { _ in "Blog" })
         check("permiso permanente en palabras", grant.agent == "Hermes" && grant.level == "Controlar" && grant.what == "blog.sitio.test en Google Chrome · perfil Blog" && describeGrant("x|VER|files:icloud").what == "archivos de iCloud")
         let lines = History.parse("{\"ts\":\"2026-01-02T03:04:05Z\",\"session\":\"A\",\"tool\":\"app_tree\",\"target\":\"x\",\"outcome\":\"error: demo\",\"app\":\"Hermes - hermes-agent\"}\nbasura\n{\"ts\":\"2026-01-02T03:04:06Z\",\"session\":\"menu\",\"tool\":\"ruta\",\"target\":\"a>b\",\"outcome\":\"activada\"}")
         check("registro legible y problemas", lines.count == 2 && lines[0].app == "Hermes" && lines[0].action == "Leer app" && lines[0].problem && lines[1].app == "Tú" && !lines[1].problem)
@@ -150,6 +222,32 @@ func captureArea(_ window: NSRect, _ stage: NSRect) -> NSRect? {
     return r.isNull || r.isEmpty ? nil : r
 }
 
+func demoApps() -> [AppRow] {
+    func agent(_ c: String, _ id: String?, _ on: Bool, _ rule: AppRule) -> AppAgent { AppAgent(client: c, identity: id, connected: on, rule: rule) }
+    return [AppRow(id: "com.apple.TextEdit", name: "TextEdit", mode: .ask, viewOnly: false, windows: ["Notas de ejemplo.rtf", "Borrador.txt"], running: true, agents: [agent("hermes-agent", "local:x", true, .view), agent("codex-mcp-client", nil, true, .ask)]),
+            AppRow(id: "com.apple.mail", name: "Mail", mode: .closed, viewOnly: false, windows: ["Bandeja de ejemplo"], running: true, agents: []),
+            AppRow(id: "com.apple.Notes", name: "Notas", mode: .view, viewOnly: false, windows: [], running: true, agents: [])]
+}
+
+/// Revisa la disposición dibujando las vistas fuera de la pantalla: no captura nada ni necesita permisos. El cristal no se aprecia.
+func layout(_ dir: String) -> Int32 {
+    auditEnabled = false
+    _ = NSApplication.shared; NSApp.setActivationPolicy(.prohibited); NSApp.appearance = NSAppearance(named: .aqua)
+    func draw<V: View>(_ view: V, _ size: NSSize, _ name: String) {
+        let w = NSWindow(contentRect: NSRect(origin: NSPoint(x: -20_000, y: -20_000), size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+        let h = NSHostingView(rootView: view.frame(width: size.width, height: size.height, alignment: .top).background(Color.white))
+        w.contentView = h; h.frame = NSRect(origin: .zero, size: size); h.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+        guard let rep = h.bitmapImageRepForCachingDisplay(in: h.bounds) else { return }
+        h.cacheDisplay(in: h.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
+    }
+    let s = SettingsModel(live: false); s.tab = "Aplicaciones"; s.apps = demoApps(); s.lockedApps = ["Terminal", "Ajustes del Sistema"]; s.appsScanned = true; s.openApps = ["com.apple.TextEdit"]
+    draw(SettingsView(model: s), NSSize(width: 780, height: 760), "aplicaciones.png")
+    let m = PanelModel(); m.scanned = true; m.apps = demoApps(); m.appsExpanded = true
+    draw(PanelView(model: m), NSSize(width: 372, height: 520), "panel-apps.png")
+    print("maqueta en \(dir)"); return 0
+}
+
 /// Dibuja el panel y el diálogo con datos de ejemplo a PNG, para revisar el diseño sin permisos ni datos reales.
 func preview(_ dir: String) -> Int32 {
     auditEnabled = false
@@ -171,7 +269,7 @@ func preview(_ dir: String) -> Int32 {
         w.makeKeyAndOrderFront(nil); w.orderFrontRegardless(); NSApp.activate(ignoringOtherApps: true)
         RunLoop.main.run(until: Date().addingTimeInterval(1.4)); grab(name, w.frame); w.orderOut(nil)
     }
-    let m = PanelModel(); m.scanned = true
+    let m = PanelModel(); m.scanned = true; m.apps = demoApps(); m.appsExpanded = true
     m.agents = [AgentRow(id: "a", name: "Hermes en Blog", detail: "3 min · revisar entradas · última solicitud hace 12 s", working: true, stopped: false, external: false, from: origin("Hermes - hermes-agent")),
                 AgentRow(id: "b", name: "Claude Code", detail: "1 min", working: true, stopped: false, external: true, from: origin("VS Code - claude-code"), project: "proyecto-demo")]
     func p(_ id: String, _ n: String, _ c: Color, _ on: Bool, _ w: Int) -> ProfileRow { ProfileRow(id: id, name: n, email: "correo@ejemplo.test", color: c, allowed: on, windows: w) }
@@ -192,13 +290,14 @@ func preview(_ dir: String) -> Int32 {
     }
     RunLoop.main.add(modalShot, forMode: .modalPanel)
     back.level = .floating
-    let answer = Ask.run(Question(client: "Hermes (ejemplo)", access: .act, main: "blog.ejemplo.com", detail: "Google Chrome con tus sesiones · perfil Blog", color: .systemOrange))
+    let answer = Ask.run(Question(client: "Hermes (ejemplo)", access: .act, main: "blog.ejemplo.com", detail: "Google Chrome con tus sesiones · perfil Blog", color: .systemOrange, verified: "com.ejemplo.agente (equipo ABC123)"))
     print("diálogo de ejemplo cerrado con: \(answer)")
     Toast.shared.show(title: "Aethryon espera tu permiso", detail: "Hermes (ejemplo) quiere controlar blog.ejemplo.com", seconds: nil, action: ("Ver solicitud", {}))
     RunLoop.main.run(until: Date().addingTimeInterval(1.2))
     if let t = Toast.shared.window { t.setFrameOrigin(NSPoint(x: stage.midX - t.frame.width / 2, y: stage.midY - t.frame.height / 2)); RunLoop.main.run(until: Date().addingTimeInterval(0.6)); grab("aviso.png", t.frame) }
     Toast.shared.close(animated: false)
     let s = SettingsModel(live: false); s.scanned = true; s.loginOn = true; s.loginText = "activado"; s.noticesState = "permitidas"
+    s.apps = demoApps(); s.lockedApps = ["Terminal", "Ajustes del Sistema"]; s.appsScanned = true; s.openApps = ["com.apple.TextEdit"]
     s.browsers = [BrowserRow(id: "c", name: "Google Chrome", allowed: true, profiles: [
         ProfileRow(id: "1", name: "Blog", email: "correo@ejemplo.test", color: Brand.gold, allowed: true, windows: 1, base: "Perfil 1", custom: "Blog", colorKey: "dorado"),
         ProfileRow(id: "2", name: "Perfil 2", email: "otro@ejemplo.test", color: .blue, allowed: false, windows: 0, base: "Perfil 2", custom: "", colorKey: "azul")])]
@@ -206,7 +305,8 @@ func preview(_ dir: String) -> Int32 {
     s.routes = ["hermes>claude", "claude>gpt"]
     func demoClient(_ id: String, _ on: Bool, _ live: Bool) -> ClientState { ClientState(app: Clients.catalog.first { $0.id == id }!, configured: on, connected: live) }
     s.clients = [demoClient("hermes", true, true), demoClient("claude-desktop", false, false), demoClient("codex", true, false), demoClient("antigravity", false, false), demoClient("ollama", false, false)]
-    s.grants = [describeGrant("hermes-agent|CONTROLAR|sitio:chrome:blog.ejemplo.com#chrome/x", profile: { _ in "Blog" }), describeGrant("codex-mcp-client|VER|files:icloud")]
+    s.grants = [describeGrant("hermes-agent|CONTROLAR|sitio:chrome:blog.ejemplo.com#chrome/x", profile: { _ in "Blog" }), describeGrant("codex-mcp-client|VER|files:icloud|local:x:1")]
+    s.guided = "Prueba guiada (datos de ejemplo)\n\nPASA  abrir la página de prueba en Google Chrome\nPASA  buscar varias palabras\n\nResultado: todos los pasos pasaron."
     s.counters = "0 en curso · 0 en espera · 2 conexiones · 14 atendidas (1 con error)"; s.usage = ["Total: CPU 0.4 % · RAM 96 MB (0.6 % del equipo)", "   Driver: CPU 0.4 % · RAM 72 MB"]
     s.report = "Aethryon Driver (datos de ejemplo)\nAccesibilidad: concedido"
     func le(_ i: Int, _ app: String, _ action: String, _ target: String, _ outcome: String) -> LogEntry { LogEntry(id: i, date: Date(timeIntervalSince1970: 1_800_000_000 - Double(i * 40)), app: app, action: action, target: target, outcome: outcome) }
@@ -253,6 +353,7 @@ case "version": print(appVersion)
 case "clients":   // agentes y modelos instalados, y si su configuración ya menciona el driver
     for c in Clients.detect() { print("\(c.app.name): \({ if case .unsupported = c.app.setup { return "sin conexión directa" }; return c.configured ? "configurado" : "sin configurar" }() as String)") }
     exit(0)
+case "layout": exit(layout(argv.count > 2 ? argv[2] : NSTemporaryDirectory()))
 case "preview": exit(preview(argv.count > 2 ? argv[2] : NSTemporaryDirectory()))
 case "busy":   // 0 = libre; 1 = hay trabajo de agentes en curso
     let own = ProcessInfo.processInfo.environment["CLAUDE_CODE_SESSION_ID"]
@@ -263,6 +364,12 @@ case "busy":   // 0 = libre; 1 = hay trabajo de agentes en curso
     if running + tasks + recent == 0 && !asking { exit(0) }
     let who = (r["who"] as? [String] ?? []).joined(separator: "; ")
     print("solicitudes: \(running), tareas: \(tasks)\(who.isEmpty ? "" : " [\(who)]"), agentes con actividad en el último minuto: \(recent)\(asking ? ", diálogo de permiso abierto" : "")"); exit(1)
+case "peer":     // diagnóstico: qué identidad vería la app para un puente en marcha
+    guard CommandLine.arguments.count > 2, let pid = pid_t(CommandLine.arguments[2]) else { print("uso: aethryon-driver peer PID"); exit(2) }
+    print("puente propio: \(Identity.isOwnBinary(pid))")
+    let p = Identity.inspect(bridge: pid)
+    print("aplicación: \(p.description)\nclave recordable: \(p.permit ?? "ninguna")\nbajo Claude: \(p.fromClaude)")
+    exit(0)
 case "hook":   // lee el evento de Claude Code por la entrada estándar; solo usa su nombre y el id de la conversación
     if let e = (try? JSONSerialization.jsonObject(with: FileHandle.standardInput.readDataToEndOfFile())) as? JSON,
        let event = e["hook_event_name"] as? String, let key = e["session_id"] as? String { _ = askApp("aethryon/hook", ["event": event, "key": key, "host": hostApplication(), "project": projectName(e["cwd"] as? String)], wait: true) }
@@ -273,5 +380,5 @@ case "serve":
     let d = Delegate(); app.delegate = d
     app.setActivationPolicy(.accessory)
     app.run()
-default: print("uso: aethryon-driver [serve|mcp|selftest URL|version|busy|hook|preview DIR|clients]"); exit(2)
+default: print("uso: aethryon-driver [serve|mcp|selftest URL|version|busy|hook|peer PID|preview DIR|layout DIR|clients]"); exit(2)
 }

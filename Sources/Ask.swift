@@ -4,7 +4,7 @@ import AppKit
 enum Answer { case deny, session, once, always, timeout }
 
 /// Lo que se muestra al pedir permiso.
-struct Question { let client: String; let access: Access; let main: String; let detail: String; var color: NSColor? = nil }
+struct Question { let client: String; let access: Access; let main: String; let detail: String; var color: NSColor? = nil; var canRemember = true; var verified = "" }
 
 struct AskView: View {
     let q: Question; let seconds: Double; let reply: (Answer) -> Void
@@ -38,7 +38,9 @@ struct AskView: View {
                     Button { reply(.once) } label: { Text("Solo una vez").frame(maxWidth: .infinity) }.buttonStyle(Pill())
                     Button { reply(.deny) } label: { Text("Negar  ↩").frame(maxWidth: .infinity) }.buttonStyle(Pill()).keyboardShortcut(.defaultAction)
                 }
-                Button("Permitir siempre…") { confirm = true }.buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+                if q.canRemember { Button("Permitir siempre…") { confirm = true }.buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(.secondary).frame(maxWidth: .infinity) }
+                else { Text("No pude verificar la aplicación: no se puede recordar.").font(.system(size: 11)).foregroundStyle(.secondary).frame(maxWidth: .infinity) }
+                if !q.verified.isEmpty { Text("Identificada por macOS: \(q.verified)").font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity) }
             }
             Text("Sesión: caduca tras 15 minutos sin uso o 60 en total. Sin respuesta, se niega.").font(.system(size: 10.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }

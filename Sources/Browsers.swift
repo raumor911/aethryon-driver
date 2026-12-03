@@ -3,7 +3,7 @@ import ScriptingBridge
 
 /// Navegadores abiertos del usuario y qué puede tocar un agente. De las pestañas solo se manejan dominios.
 enum UserBrowsers {
-    private static func arguments(_ pid: pid_t) -> [String] {
+    static func arguments(_ pid: pid_t) -> [String] {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid], size = 0
         if sysctl(&mib, 3, nil, &size, nil, 0) != 0 || size < 8 { return [] }
         var buf = [UInt8](repeating: 0, count: size)
@@ -100,6 +100,7 @@ enum UserBrowsers {
     }
     static func sameSite(_ url: String, host: String, contains: String, title: String) -> Bool {
         guard let u = URL(string: url), ["http", "https"].contains(u.scheme?.lowercased() ?? ""), let h = u.host?.lowercased(), h == host || h.hasSuffix("." + host) else { return false }
+        if (try? Browser.checkURL(url)) == nil { return false }
         return contains.isEmpty || url.lowercased().contains(contains) || title.lowercased().contains(contains)
     }
     private static func windows(_ bundle: String) throws -> [SBObject] {
@@ -124,7 +125,7 @@ enum UserBrowsers {
             let titles = tabs.value(forKey: "title") as? [String] ?? []
             for (i, u) in urls.enumerated() where sameSite(u, host: host, contains: contains, title: i < titles.count ? titles[i] : "") { found.append((w, i + 1, u)) }
         }
-        if found.isEmpty { throw ToolError("Revisé \(all.count) ventanas de \(info.name) y ninguna pestaña coincide con \(host)\(contains.isEmpty ? "" : " y '\(contains)'"). Ábrela con user_browser_open o pide al usuario que la abra.") }
+        if found.isEmpty { throw ToolError(need: "pestana_no_encontrada", "Revisé \(all.count) ventanas de \(info.name) y ninguna pestaña coincide con \(host)\(contains.isEmpty ? "" : " y '\(contains)'"). Ábrela con user_browser_open o pide al usuario que la abra.", next: "user_browser_open") }
         var skipped = 0
         for c in found {
             try Policy.shared.checkPaused()
@@ -151,8 +152,8 @@ enum UserBrowsers {
             if active != c.tab { c.window.setValue(active, forKey: "activeTabIndex") }
             skipped += 1
         }
-        if skipped == 0 && !wanted.isEmpty { throw ToolError("El sitio está abierto, pero no en el perfil '\(wanted)'. Usa user_browser_open con 'profile' o quita el filtro.") }
-        throw ToolError("Hay pestañas que coinciden, pero en \(skipped) caso(s) la ventana es de un perfil bloqueado o sin identificar, o no pude reconocerla. No entré en ellas. El usuario decide en el menú Navegadores qué perfiles quedan permitidos.")
+        if skipped == 0 && !wanted.isEmpty { throw ToolError(need: "pestana_no_encontrada", "El sitio está abierto, pero no en el perfil '\(wanted)'. Usa user_browser_open con 'profile' o quita el filtro.", next: "user_browser_open con profile") }
+        throw ToolError(denied: "No encontré esa pestaña en una ventana de un perfil permitido que pueda reconocer. El usuario decide en Ajustes > Navegadores qué perfiles quedan permitidos.")
     }
     /// Dominios de las pestañas abiertas, preguntando al proceso exacto. Pide Automatización de macOS la primera vez.
     static func sites(_ bundle: String) throws -> [(host: String, tabs: Int)] {
