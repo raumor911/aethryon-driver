@@ -14,7 +14,7 @@ cat > "$APP/Contents/Info.plist" <<PL
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundleExecutable</key><string>aethryon-driver</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.81.0</string>
+<key>CFBundleShortVersionString</key><string>$(sed -n 's/^let appVersion = "\(.*\)"/\1/p' Sources/Core.swift)</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
 <key>NSDownloadsFolderUsageDescription</key><string>Para listar y leer Descargas cuando lo autorices.</string>
@@ -30,6 +30,14 @@ else
 fi
 if [ "${1:-}" = "install" ]; then
   mkdir -p "$HOME/Applications" "$HOME/.local/bin"
+  # No se interrumpe a un agente: se espera hasta 5 minutos. FORZAR=1 instala de todos modos.
+  if [ "${FORZAR:-0}" != "1" ] && pgrep -f "Contents/MacOS/aethryon-driver$" >/dev/null 2>&1; then
+    n=0
+    while ! "$APP/Contents/MacOS/aethryon-driver" busy; do
+      n=$((n+1)); if [ $n -gt 30 ]; then echo "Hay agentes trabajando; no instalé. Repite al terminar o usa FORZAR=1."; exit 3; fi
+      sleep 10
+    done
+  fi
   pkill -f "Contents/MacOS/aethryon-driver$" 2>/dev/null || true
   rm -rf "$HOME/Applications/Aethryon Driver.app"
   cp -R "$APP" "$HOME/Applications/"

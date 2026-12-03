@@ -119,7 +119,17 @@ final class Browser {
         guard let s = (info["targetInfo"] as? JSON)?["url"] as? String, let u = URL(string: s) else { throw ToolError("URL desconocida.") }
         return u
     }
+    /// "sub.dominio.com/ruta" se entiende como https.
+    static func complete(_ s: String) -> String {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.contains("://") || t.contains(" ") { return t }
+        let first = t.split(whereSeparator: { "/?#".contains($0) }).first.map(String.init) ?? ""
+        let host = first.split(separator: ":").first.map(String.init) ?? ""
+        let port = first.split(separator: ":").dropFirst().first
+        return (host == "localhost" || host.contains(".")) && port.map({ Int($0) != nil }) ?? true && !first.contains("@") ? "https://" + t : t
+    }
     static func checkURL(_ s: String) throws -> URL {
+        let s = Browser.complete(s)
         guard let u = URL(string: s), ["http", "https"].contains(u.scheme?.lowercased() ?? ""), let h = u.host?.lowercased() else { throw ToolError("Solo direcciones http o https completas.") }
         if !Policy.shared.allowed(site: h) { throw ToolError("El usuario bloqueó el sitio \(h) desde el menú del driver. No busques otra vía.") }
         if blockedHosts.contains(where: { h == $0 || h.hasSuffix("." + $0) }) { throw ToolError("El sitio \(h) está bloqueado por política.") }

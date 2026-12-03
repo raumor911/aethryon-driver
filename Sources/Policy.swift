@@ -114,6 +114,7 @@ final class Policy {
             a.addButton(withTitle: "Permitir una vez").keyEquivalent = ""
             a.addButton(withTitle: "Permitir siempre").keyEquivalent = ""
             NSApp.activate(ignoringOtherApps: true)
+            Notices.shared.waiting(client); defer { Notices.shared.answered() }
             NSSound(named: "Glass")?.play(); NSApp.requestUserAttention(.criticalRequest)
             let timer = Timer(timeInterval: 90, repeats: false) { _ in NSApp.abortModal() }
             RunLoop.main.add(timer, forMode: .modalPanel)

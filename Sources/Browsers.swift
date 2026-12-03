@@ -72,17 +72,80 @@ enum UserBrowsers {
         return tail.isEmpty ? "(sin etiqueta de perfil)" : String(tail.prefix(80))
     }
     private static var noted: Set<String> = []
+    static let reloadNames: Set<String> = ["volver a cargar", "recargar", "actualizar", "reload", "detener", "stop", "detener la carga de esta página", "volver a cargar esta página", "reload this page"]
+    /// El botón de perfil lleva el mismo rótulo que el menú Perfiles. Solo vale si apunta a un único rótulo.
+    static func avatar(_ buttons: [String], _ list: [Profile]) -> String? {
+        let known = Set(list.map { $0.title.lowercased() })
+        let hits = Set(buttons.map { $0.lowercased() }.filter(known.contains))
+        return hits.count == 1 ? buttons.first { $0.lowercased() == hits.first } : nil
+    }
     static func openProfiles(_ a: NSRunningApplication) -> [String: Int] {
         let b = a.bundleIdentifier ?? "", list = profiles(b)
         var n: [String: Int] = [:]
         let name = browserApps[b]?.name ?? ""
-        for t in Computer.shared.windowTitles(a) where !t.isEmpty {
+        for t in Computer.shared.profileWindows(a, name, list).map(\.title) {
             let id = match(title: t, appName: name, list)?.id
             let tag = label(title: t, appName: name)
             if id == nil && !list.isEmpty && onMain({ noted.insert(tag).inserted }) { audit("diagnostico", "perfil", "etiqueta: \(tag)", "sin identificar") }
             n[id ?? "?", default: 0] += 1
         }
         return n
+    }
+    static func sameSite(_ url: String, host: String, contains: String, title: String) -> Bool {
+        guard let u = URL(string: url), ["http", "https"].contains(u.scheme?.lowercased() ?? ""), let h = u.host?.lowercased(), h == host || h.hasSuffix("." + host) else { return false }
+        return contains.isEmpty || url.lowercased().contains(contains) || title.lowercased().contains(contains)
+    }
+    private static func windows(_ bundle: String) throws -> [SBObject] {
+        guard let run = instance(bundle), let app = SBApplication(processIdentifier: run.processIdentifier) else { throw ToolError("El navegador no está abierto.") }
+        app.timeout = 600
+        guard let w = app.value(forKey: "windows") as? SBElementArray, let list = w.get() as? [SBObject] else {
+            throw ToolError("No pude leer las pestañas. Revisa Ajustes > Privacidad y seguridad > Automatización > Aethryon Driver.")
+        }
+        return list
+    }
+    static func sameAddress(_ a: String, _ b: String) -> Bool {
+        func n(_ s: String) -> String { var t = String(s.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)[0]); while t.hasSuffix("/") { t.removeLast() }; return t.lowercased() }
+        return n(a) == n(b)
+    }
+    /// Recorre todas las ventanas y pestañas y deja elegida la del sitio, sin traer el navegador al frente. Una ventana
+    /// solo se usa si su perfil se identifica y está permitido; las demás se saltan sin tocar sus pestañas.
+    static func focusTab(_ a: NSRunningApplication, host: String, contains: String, profile wanted: String = "") throws -> String {
+        let b = a.bundleIdentifier!, info = browserApps[b]!, list = profiles(b), all = try windows(b)
+        var found: [(window: SBObject, tab: Int, url: String)] = []
+        for w in all {
+            guard let tabs = w.value(forKey: "tabs") as? SBElementArray, let urls = tabs.value(forKey: "URL") as? [String] else { continue }
+            let titles = tabs.value(forKey: "title") as? [String] ?? []
+            for (i, u) in urls.enumerated() where sameSite(u, host: host, contains: contains, title: i < titles.count ? titles[i] : "") { found.append((w, i + 1, u)) }
+        }
+        if found.isEmpty { throw ToolError("Revisé \(all.count) ventanas de \(info.name) y ninguna pestaña coincide con \(host)\(contains.isEmpty ? "" : " y '\(contains)'"). Ábrela con user_browser_open o pide al usuario que la abra.") }
+        var skipped = 0
+        for c in found {
+            try Policy.shared.checkPaused()
+            guard let tabs = c.window.value(forKey: "tabs") as? SBElementArray, let urls = tabs.value(forKey: "URL") as? [String],
+                  let active = c.window.value(forKey: "activeTabIndex") as? Int, active >= 1, active <= urls.count else { skipped += 1; continue }
+            // La ventana de accesibilidad se reconoce por la página que muestra ahora; si varias coinciden, todas deben estar permitidas.
+            let twins = Windows.shared.all(a.processIdentifier).filter { w in Computer.shared.webURLs(w.element).contains { sameAddress($0.absoluteString, urls[active - 1]) } }
+            func usable(_ w: AXUIElement) -> (ok: Bool, profile: Profile?) {
+                if list.isEmpty { return (true, nil) }
+                let title = Computer.shared.profileTitle(of: w, a, info.name, list)
+                let possible: [Profile]
+                switch resolve(title: title, appName: info.name, list) { case .one(let p): possible = [p]; case .several(let l): possible = l; case .unknown: possible = [] }
+                if possible.contains(where: { !Policy.shared.allowed(profile: $0.id) }) { return (false, nil) }
+                if possible.isEmpty { return (!Policy.shared.anyProfileBlocked, nil) }
+                return (true, match(title: title, appName: info.name, list))
+            }
+            if twins.isEmpty || !twins.allSatisfy({ usable($0.element).ok }) { skipped += 1; continue }
+            if !wanted.isEmpty && !twins.allSatisfy({ usable($0.element).profile.map { Labels.matches($0, wanted) } ?? false }) { continue }
+            if active != c.tab { c.window.setValue(c.tab, forKey: "activeTabIndex"); usleep(900_000) }
+            if let hit = twins.first(where: { w in Computer.shared.webURLs(w.element).contains { sameAddress($0.absoluteString, c.url) } }) {
+                try Computer.shared.pin(a, hit.id)
+                return "Elegida la ventana \(hit.id) de \(info.name)\(usable(hit.element).profile.map { ", perfil \($0.id)" } ?? "") en \(host), sin traerla al frente. app_tree, app_read, app_screenshot y app_click por ref trabajan sobre ella.\(found.count > 1 ? " Hay \(found.count) pestañas que coinciden; afina con 'contains' si no es esta." : "")"
+            }
+            if active != c.tab { c.window.setValue(active, forKey: "activeTabIndex") }
+            skipped += 1
+        }
+        if skipped == 0 && !wanted.isEmpty { throw ToolError("El sitio está abierto, pero no en el perfil '\(wanted)'. Usa user_browser_open con 'profile' o quita el filtro.") }
+        throw ToolError("Hay pestañas que coinciden, pero en \(skipped) caso(s) la ventana es de un perfil bloqueado o sin identificar, o no pude reconocerla. No entré en ellas. El usuario decide en el menú Navegadores qué perfiles quedan permitidos.")
     }
     /// Dominios de las pestañas abiertas, preguntando al proceso exacto. Pide Automatización de macOS la primera vez.
     static func sites(_ bundle: String) throws -> [(host: String, tabs: Int)] {

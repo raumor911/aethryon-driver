@@ -27,7 +27,7 @@ final class GrantRow: NSView {
             let r = p[2].dropFirst(6).split(separator: ":", maxSplits: 1).map(String.init)
             if r.count == 2 { return "\(p[0]) · \(level) · \(r[0]): \(r[1].replacingOccurrences(of: "#", with: " · perfil "))" }
         }
-        let kinds = ["app": "app", "web": "navegador del driver", "chrome": "tu Chrome", "office": "Office en", "files": "archivos"]
+        let kinds = ["buscar": "buscar pestañas", "app": "app", "web": "navegador del driver", "chrome": "tu Chrome", "office": "Office en", "files": "archivos"]
         let what = t.count == 2 ? "\(kinds[t[0]] ?? t[0]) \((t[1] as NSString).abbreviatingWithTildeInPath)" : p[2]
         return "\(p[0]) · \(level) · \(what)"
     }
@@ -58,6 +58,8 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refresh()
         glow = Glow(base: menuIcon(), button: { [weak self] in self?.item.button }, restore: { [weak self] in self?.refresh() })
         Activity.shared.onChange = { [weak self] in self?.glow?.update(busy: Activity.shared.snapshot().busy) }
+        Notices.shared.onChange = { [weak self] in self?.refresh() }
+        Notices.shared.start(); Login.firstRun(); Overlay.shared.start()
     }
     private func menuIcon() -> NSImage? {
         let i = Bundle.main.url(forResource: "menubar@2x", withExtension: "png").flatMap { NSImage(contentsOf: $0) }
@@ -70,6 +72,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         icon?.isTemplate = true            // se pinta como los demás íconos de la barra
         b.image = icon; b.imagePosition = .imageLeading
         b.title = icon == nil ? (Policy.shared.paused ? "Æ ⏸" : "Æ") : (Policy.shared.paused ? " ⏸" : "")
+        if Notices.shared.pending { b.title += " ❗️" }
         b.toolTip = appName
     }
 
@@ -152,6 +155,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add(m, p.paused ? "Pausado · Reanudar" : "Activo · Pausar todo", #selector(pause), symbol: p.paused ? "play.circle" : "pause.circle")
         m.addItem(.separator())
         let activity = NSMenuItem(); activity.view = ActivityView(); m.addItem(activity)
+        if !Activity.shared.snapshot().tasks.isEmpty { add(m, "Dar por terminadas las tareas en curso", #selector(endTasks), symbol: "stop.circle") }
         m.addItem(.separator())
         let ax = AXIsProcessTrusted(), screen = CGPreflightScreenCaptureAccess()
         add(m, "Accesibilidad: \(ax ? "concedido" : "FALTA")…", #selector(openAX), symbol: ax ? "checkmark.circle" : "exclamationmark.triangle")
@@ -179,6 +183,7 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let open = Browser.shared.running
         let bm = NSMenu(); bm.autoenablesItems = false; bm.delegate = self; browserMenu = bm
         add(bm, "Leyendo navegadores…", nil)
+        addLabels(m)
         add(m, "Navegadores\(!p.browserEnabled ? " (el del driver, desactivado)" : open ? " (el del driver, abierto)" : "")", #selector(noop), symbol: "globe").submenu = bm
         m.addItem(.separator())
 
@@ -215,12 +220,57 @@ final class Delegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         logs.addItem(.separator())
         add(logs, "Registro general", #selector(log), symbol: "tray.full")
         add(m, "Registros", #selector(noop), symbol: "doc.text").submenu = logs
+        add(m, "Diagnóstico…", #selector(diagnose), symbol: "stethoscope")
+        add(m, "Abrir al iniciar sesión\(Login.status == .requiresApproval ? " (apruébalo en Ajustes)" : "")", #selector(toggleLogin), symbol: "power.circle", on: Login.status == .enabled)
         m.addItem(.separator())
         add(m, "Salir", #selector(quit), symbol: "power")
     }
 
+    private func addLabels(_ m: NSMenu) {
+        let top = NSMenu(); top.autoenablesItems = false
+        add(m, "Etiquetas de navegadores", #selector(noop), symbol: "tag").submenu = top
+        add(top, "Mostrar distintivos sobre las ventanas", #selector(toggleBadges), on: Overlay.shared.enabled)
+        for b in browserApps.keys.sorted() where UserBrowsers.instance(b) != nil {
+            let list = UserBrowsers.profiles(b); if list.isEmpty { continue }
+            top.addItem(.separator()); add(top, browserApps[b]!.name, nil)
+            for p in list {
+                let sm = NSMenu(); sm.autoenablesItems = false
+                let item = add(top, "\(Labels.name(p))\(p.email.isEmpty ? "" : "  ·  " + p.email)", #selector(noop))
+                item.image = Delegate.dot(Labels.color(p.id)); item.submenu = sm
+                add(sm, "Cambiar nombre…", #selector(rename(_:)), symbol: "pencil").representedObject = p.id
+                sm.addItem(.separator())
+                for c in Labels.palette {
+                    let i = add(sm, c.name, #selector(recolor(_:)), on: Labels.colorKey(p.id) == c.key); i.representedObject = [p.id, c.key]; i.image = Delegate.dot(c.color)
+                }
+                sm.addItem(.separator())
+                add(sm, "Restablecer", #selector(resetLabel(_:)), symbol: "arrow.uturn.backward").representedObject = p.id
+            }
+        }
+    }
+    static func dot(_ c: NSColor) -> NSImage { NSImage(size: NSSize(width: 10, height: 10), flipped: false) { r in c.setFill(); NSBezierPath(ovalIn: r).fill(); return true } }
+    @objc func toggleBadges() { Overlay.shared.enabled.toggle(); Overlay.shared.refresh() }
+    @objc func rename(_ i: NSMenuItem) {
+        guard let id = i.representedObject as? String else { return }
+        let a = NSAlert(); a.messageText = "Nombre para \(id)"; a.informativeText = "Los agentes verán este nombre: no pongas datos sensibles. Máximo 30 caracteres."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24)); field.stringValue = Labels.custom(id) ?? ""; a.accessoryView = field
+        a.addButton(withTitle: "Guardar"); a.addButton(withTitle: "Cancelar")
+        NSApp.activate(ignoringOtherApps: true); a.window.initialFirstResponder = field
+        if a.runModal() == .alertFirstButtonReturn { Labels.setName(id, field.stringValue) }
+    }
+    @objc func recolor(_ i: NSMenuItem) { if let v = i.representedObject as? [String] { Labels.setColor(v[0], v[1]) } }
+    @objc func resetLabel(_ i: NSMenuItem) { if let id = i.representedObject as? String { Labels.reset(id) } }
+    @objc func toggleLogin() { Login.set(Login.status != .enabled) }
+    @objc func diagnose() {
+        DispatchQueue.global().async {
+            let text = Diagnostics.report(), u = supportDir.appendingPathComponent("diagnostico.txt")
+            try? Data(text.utf8).write(to: u, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: u.path)
+            DispatchQueue.main.async { NSWorkspace.shared.open([u], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"), configuration: NSWorkspace.OpenConfiguration()) }
+        }
+    }
     @objc func noop() {}
-    @objc func pause() { Policy.shared.paused.toggle(); if Policy.shared.paused { Policy.shared.revokeAll() }; refresh() }
+    @objc func endTasks() { Activity.shared.clearTasks(); audit("menu", "tarea", "todas", "cerradas") }
+    @objc func pause() { Policy.shared.paused.toggle(); if Policy.shared.paused { Policy.shared.revokeAll(); Activity.shared.clearTasks() }; refresh() }
     @objc func openAX() {
         if !AXIsProcessTrusted() { _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary) }
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)

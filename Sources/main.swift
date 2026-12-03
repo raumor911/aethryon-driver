@@ -60,6 +60,25 @@ func selftest(_ url: String) -> Int32 {
         check("rótulo compuesto identifica uno", ids("x - Google Chrome – Ana Luz (empresa.test)") == ["b"])
         check("sin etiqueta conocida", ids("x - Google Chrome - Otro") == [])
         check("lectura por tramos", Computer.page(String(repeating: "a", count: 500), offset: 0, max: 200).contains("offset=200") && Computer.page("hola", offset: 0, max: 200).hasSuffix("hola"))
+        check("el resplandor aguanta la pausa entre solicitudes", !Glow.finished(idle: 20, paused: false) && !Glow.finished(idle: nil, paused: false) && Glow.finished(idle: 31, paused: false) && Glow.finished(idle: nil, paused: true))
+        let t1 = Activity.shared.begin(session: "x", client: "a", label: "demo")
+        check("tarea declarada mantiene la actividad", Activity.shared.snapshot().busy && Activity.shared.end(session: "otra", id: t1) == 0 && Activity.shared.end(session: "x", id: t1) == 1 && !Activity.shared.snapshot().busy)
+        _ = Activity.shared.begin(session: "x", client: "a", label: "")
+        check("tarea sin señales caduca", Activity.shared.snapshot(now: Date().addingTimeInterval(Activity.silence - 5)).busy && !Activity.shared.snapshot(now: Date().addingTimeInterval(Activity.silence + 5)).busy)
+        check("botón de perfil identifica ventana sin título", UserBrowsers.avatar(["Atrás", "Ana Luz (empresa.test)"], two) == "Ana Luz (empresa.test)" && UserBrowsers.avatar(["Atrás", "Ana Luz", "empresa.test"], two) == nil && UserBrowsers.avatar(["Atrás"], two) == nil)
+        check("búsqueda de pestaña por sitio", UserBrowsers.sameSite("https://app.sitio.test/x?p=1", host: "sitio.test", contains: "", title: "") && !UserBrowsers.sameSite("https://otrositio.test/", host: "sitio.test", contains: "", title: "") && UserBrowsers.sameSite("https://sitio.test/a", host: "sitio.test", contains: "calendario", title: "Mi Calendario"))
+        check("misma dirección ignora barra final y ancla", UserBrowsers.sameAddress("https://a.test/x/#y", "https://A.test/x") && !UserBrowsers.sameAddress("https://a.test/x", "https://a.test/z"))
+        func em(_ s: String) -> Bool { Computer.embeddable(URL(string: s)!) }
+        check("marcos de editor legibles", em("blob:https://blog.sitio.test/1234") && em("about:srcdoc") && !em("blob:https://claude.ai/1") && !em("data:text/html,x") && !em("file:///etc/hosts"))
+        Hooks.apply(event: "UserPromptSubmit", key: "abc"); Hooks.apply(event: "PreToolUse", key: "abc")
+        let one = Activity.shared.snapshot().tasks.filter { $0.session == "claude:abc" }.count
+        Hooks.apply(event: "Stop", key: "abc")
+        check("ganchos de Claude abren y cierran una tarea", one == 1 && !Activity.shared.snapshot().tasks.contains { $0.session == "claude:abc" })
+        check("etiqueta limpia y búsqueda por nombre o id", Labels.clean(" Blog\nX ") == "BlogX" && Labels.matches(two[0], "A") && Labels.matches(two[0], "ana luz"))
+        func site(_ l: [String]) -> String? { (try? Computer.site(of: l.map { URL(string: $0)! })) ?? nil }
+        check("lo interno no detiene la página", site(["chrome://omnibox-popup.top-chrome/", "https://sub.sitio.test/exportar", "chrome-extension://abc/panel.html"]) == "sub.sitio.test" && site(["chrome://newtab/"]) == nil && site(["blob:https://sub.sitio.test/x"]) == "sub.sitio.test")
+        check("sitio bloqueado sigue deteniendo", fails { _ = try Computer.site(of: [URL(string: "https://sitio.test/")!, URL(string: "https://claude.ai/x")!]) })
+        check("completa direcciones sin esquema", Browser.complete("sub.dominio.test/exportar?x=1") == "https://sub.dominio.test/exportar?x=1" && Browser.complete("javascript:alert(1)") == "javascript:alert(1)" && Browser.complete("file:///etc") == "file:///etc")
         check("distingue copias automatizadas", UserBrowsers.isAutomation(["x", "--headless=new"]) && !UserBrowsers.isAutomation(["x", "--restart"]))
         check("reconoce quién envía", Agents.sender("codex-mcp-client") == "gpt" && Agents.sender("hermes-agent") == "hermes" && Agents.sender("otro") == nil)
         check("VS Code es su propia familia en las rutas", Agents.familyOf("vscode-codex") == "vscode" && Agents.familyOf("vscode-claude") == "vscode" && Agents.sender("Visual Studio Code") == "vscode")
@@ -85,11 +104,20 @@ case "mcp":
     runProxy(bundle: exe.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)
 case "selftest": exit(selftest(argv.count > 2 ? argv[2] : ""))
 case "version": print(appVersion)
+case "busy":   // 0 = libre; 1 = hay trabajo de agentes en curso
+    let r = askApp("aethryon/busy", [:], wait: true)?["result"] as? JSON ?? [:]
+    let running = r["running"] as? Int ?? 0, tasks = r["tasks"] as? Int ?? 0, asking = r["permission"] as? Bool ?? false
+    if running + tasks == 0 && !asking { exit(0) }
+    print("solicitudes: \(running), tareas: \(tasks)\(asking ? ", diálogo de permiso abierto" : "")"); exit(1)
+case "hook":   // lee el evento de Claude Code por la entrada estándar; solo usa su nombre y el id de la conversación
+    if let e = (try? JSONSerialization.jsonObject(with: FileHandle.standardInput.readDataToEndOfFile())) as? JSON,
+       let event = e["hook_event_name"] as? String, let key = e["session_id"] as? String { _ = askApp("aethryon/hook", ["event": event, "key": key], wait: true) }
+    exit(0)
 case "serve":
     if let s = connectSocket() { close(s); exit(0) }   // ya hay una instancia
     let app = NSApplication.shared
     let d = Delegate(); app.delegate = d
     app.setActivationPolicy(.accessory)
     app.run()
-default: print("uso: aethryon-driver [serve|mcp|selftest URL|version]"); exit(2)
+default: print("uso: aethryon-driver [serve|mcp|selftest URL|version|busy|hook]"); exit(2)
 }

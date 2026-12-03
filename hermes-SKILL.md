@@ -54,3 +54,27 @@ platforms: [macos]
 - Si la ventana puede ser un perfil bloqueado, no reintentes: pide al usuario traer al frente la ventana del perfil permitido.
 - En `app_type`, un salto de línea se envía como mayús+retorno.
 - Si el permiso quedó «sin respuesta», avisa y reintenta una sola vez cuando el usuario confirme.
+
+## Aviso de tarea en curso (0.83.0)
+- Al empezar un encargo que use este driver llama `work` con `state=start` (y `label` corto, sin datos sensibles).
+- Llama `work` con `state=end` y el `task` devuelto al terminar, al fallar o antes de quedarte esperando al usuario.
+- El usuario usa el resplandor del ícono para saber que sigues en ejecución: no lo dejes abierto si ya no trabajas.
+
+## Cuando la ventana de Chrome no es la correcta (0.84.0)
+- Ante «no pude identificar el perfil» o una pestaña equivocada, llama `user_browser_find(browser="chrome", site="dominio", contains="opcional")`. Recorre ventanas y pestañas permitidas y deja la indicada al frente; luego usa `app_tree`/`app_read`.
+- No entra en perfiles bloqueados. Si responde que solo está ahí, dilo al usuario y no busques otra vía.
+
+## Ventanas de navegador en segundo plano (0.85.0)
+- `user_browsers` lista cada ventana con su número y perfil, aunque no esté al frente o esté en pantalla completa.
+- Pasa `window=<número>` a `app_tree`, `app_read` o `app_screenshot`; queda elegida para tu conexión (`window=0` vuelve a la activa). `user_browser_find` ya no trae el navegador al frente.
+- Clic por `ref` funciona en segundo plano. Clic por coordenadas, escribir y teclas traen la ventana elegida al frente; si no pueden, no actúan.
+
+## Referencias y editores (0.86.0)
+- Las referencias `eN` se conservan entre lecturas; solo dejan de valer si la página destruye el elemento, cambia la ventana o el driver se reinicia.
+- En el editor de WordPress el cuerpo está dentro de un marco: ubica el bloque con `app_tree(query=...)` y léelo completo con `app_read`.
+- Si una herramienta del driver aparece como desconocida, pide al usuario ejecutar `/reload-mcp`; búscala por el nombre exacto que devuelva tu buscador de herramientas.
+
+## Etiquetas, navegación y páginas internas (0.87.0)
+- `user_browsers` muestra el nombre que el usuario puso a cada perfil entre «»; úsalo con `profile=` en las herramientas `app_*`, `user_browser_find` y `user_browser_open`.
+- Para navegar usa `user_browser_open` (acepta `subdominio.dominio.com/ruta`). Una página interna ya no detiene: se ven la barra y los botones, no su contenido; en ella solo se escribe en la barra (`app_key cmd+l`).
+- Si una acción cambia de sitio, vuelve a pedir `app_tree`.

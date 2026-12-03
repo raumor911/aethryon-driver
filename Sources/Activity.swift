@@ -3,7 +3,13 @@ import AppKit
 /// Qué está atendiendo el driver. Se actualiza desde los hilos de herramientas.
 final class Activity {
     static let shared = Activity()
-    struct Snapshot { var running: [(client: String, tool: String, since: Date)]; var waiting: Int; var sessions: Int; var done: Int; var failed: Int; var busy: Bool { !running.isEmpty || waiting > 0 } }
+    struct Snapshot { var running: [(client: String, tool: String, since: Date)]; var waiting: Int; var sessions: Int; var done: Int; var failed: Int; var tasks: [Task]; var busy: Bool { !running.isEmpty || waiting > 0 || !tasks.isEmpty } }
+    /// Trabajo que el agente declaró en curso: entre solicitudes el driver no puede saberlo de otra forma.
+    struct Task { let id: String; let session: String; let client: String; let label: String; let since: Date; var seen: Date }
+    /// Sin ninguna solicitud durante este tiempo se da por perdida (agente detenido sin avisar).
+    static let silence: TimeInterval = 15 * 60
+    private var tasks: [String: Task] = [:]
+    private var marks = 0
     private let lock = NSLock()
     private var running: [Int: (client: String, tool: String, since: Date)] = [:]
     private var waiting = 0, sessions = 0, done = 0, failed = 0, next = 0
@@ -15,11 +21,25 @@ final class Activity {
         RunLoop.main.perform(inModes: [.common, .modalPanel, .eventTracking]) { f() }
         CFRunLoopWakeUp(CFRunLoopGetMain())
     }
+    func begin(session: String, client: String, label: String) -> String {
+        lock.lock(); marks += 1; let id = "t\(marks)"; tasks[id] = Task(id: id, session: session, client: client, label: label, since: Date(), seen: Date()); lock.unlock(); changed(); return id
+    }
+    /// Sin 'id' cierra todas las de esa conexión; nunca las de otra.
+    @discardableResult
+    func end(session: String, id: String? = nil) -> Int {
+        lock.lock(); let gone = tasks.values.filter { $0.session == session && (id == nil || $0.id == id) }.map(\.id); gone.forEach { tasks[$0] = nil }; lock.unlock(); changed(); return gone.count
+    }
+    func clearTasks() { lock.lock(); tasks.removeAll(); lock.unlock(); changed() }
+    func touch(session: String, now: Date = Date()) { lock.lock(); for (k, v) in tasks where v.session == session { tasks[k]?.seen = now }; lock.unlock() }
     func session(_ delta: Int) { lock.lock(); sessions += delta; lock.unlock(); changed() }
     func queued() { lock.lock(); waiting += 1; lock.unlock(); changed() }
     func start(_ client: String, _ tool: String) -> Int { lock.lock(); waiting = max(0, waiting - 1); next += 1; let n = next; running[n] = (client, tool, Date()); lock.unlock(); changed(); return n }
     func finish(_ n: Int, ok: Bool) { lock.lock(); running[n] = nil; done += 1; if !ok { failed += 1 }; lock.unlock(); changed() }
-    func snapshot() -> Snapshot { lock.lock(); defer { lock.unlock() }; return Snapshot(running: running.keys.sorted().map { running[$0]! }, waiting: waiting, sessions: sessions, done: done, failed: failed) }
+    func snapshot(now: Date = Date()) -> Snapshot {
+        lock.lock(); defer { lock.unlock() }
+        tasks = tasks.filter { now.timeIntervalSince($0.value.seen) <= Activity.silence }
+        return Snapshot(running: running.keys.sorted().map { running[$0]! }, waiting: waiting, sessions: sessions, done: done, failed: failed, tasks: tasks.values.sorted { $0.since < $1.since })
+    }
 }
 
 /// Consumo de la app, de los puentes de cada agente y del Chrome del driver.
@@ -94,7 +114,9 @@ final class ActivityView: NSView {
     }
     private func render() {
         let s = Activity.shared.snapshot()
-        let now = s.running.first.map { "\($0.client) · \($0.tool) · \(Int(Date().timeIntervalSince($0.since))) s" } ?? "En reposo"
+        func ago(_ d: Date) -> String { let n = Int(Date().timeIntervalSince(d)); return n < 90 ? "\(n) s" : "\(n / 60) min" }
+        let task = s.tasks.first.map { "\($0.client) trabajando · \(ago($0.since)) · última solicitud hace \(ago($0.seen))\(s.tasks.count > 1 ? " · +\(s.tasks.count - 1)" : "")\($0.label.isEmpty ? "" : " · " + $0.label)" }
+        let now = s.running.first.map { "\($0.client) · \($0.tool) · \(ago($0.since))" } ?? task ?? "En reposo (ningún agente ha declarado una tarea)"
         let text = ["Solicitudes: \(s.running.count) en curso · \(s.waiting) en espera · \(s.sessions) conexiones",
                     "   \(now)", "   Atendidas desde que se abrió: \(s.done) (\(s.failed) con error)"] + usage
         for (i, l) in labels.enumerated() { l.stringValue = i < text.count ? text[i] : "" }
@@ -105,6 +127,9 @@ final class ActivityView: NSView {
 final class Glow {
     private var timer: Timer?
     private var began = Date(), idleSince: Date?
+    /// Entre una solicitud y otra el agente piensa varios segundos: la respiración sigue durante esa pausa.
+    static let hold: TimeInterval = 30
+    static func finished(idle: TimeInterval?, paused: Bool) -> Bool { paused || (idle.map { $0 > hold } ?? false) }
     private let button: () -> NSStatusBarButton?
     private let base: NSImage?
     private let restore: () -> Void
@@ -134,8 +159,8 @@ final class Glow {
     }
     private func tick() {
         guard let b = button(), let i = base else { return }
-        // Al menos un suspiro completo aunque la tarea dure un instante.
-        if let end = idleSince, Date().timeIntervalSince(end) > 0.6, Date().timeIntervalSince(began) > 2.4 { timer?.invalidate(); timer = nil; idleSince = nil; restore(); return }
+        if idleSince == nil && !Activity.shared.snapshot().busy { idleSince = Date() }   // una tarea pudo caducar
+        if Glow.finished(idle: idleSince.map { Date().timeIntervalSince($0) }, paused: Policy.shared.paused) { timer?.invalidate(); timer = nil; idleSince = nil; restore(); return }
         let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let level = still ? 0.7 : CGFloat((1 - cos(Date().timeIntervalSince(began) / 2.4 * 2 * .pi)) / 2)
         b.image = Glow.frame(i, level: level)

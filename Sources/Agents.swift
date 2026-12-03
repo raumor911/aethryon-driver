@@ -120,6 +120,7 @@ enum Agents {
             NSApp.activate(ignoringOtherApps: true)
             let timer = Timer(timeInterval: 60, repeats: false) { _ in NSApp.abortModal() }
             RunLoop.main.add(timer, forMode: .modalPanel)
+            Notices.shared.waiting(client); defer { Notices.shared.answered() }
             let r = a.runModal(); timer.invalidate(); a.window.orderOut(nil)
             return r == .alertSecondButtonReturn
         }

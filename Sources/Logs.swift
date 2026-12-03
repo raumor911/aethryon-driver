@@ -12,7 +12,13 @@ enum SessionApps {
         lock.lock(); names[session] = clean.isEmpty ? "desconocida" : clean; lock.unlock()
     }
     static func name(_ session: String) -> String { if session == "menu" { return "menu del driver" }; lock.lock(); defer { lock.unlock() }; return names[session] ?? "sin identificar" }
-    static func forget(_ session: String) { lock.lock(); names[session] = nil; lock.unlock() }
+    private static var proxies: [String: String] = [:]
+    static func setProxy(_ session: String, _ v: String?) { lock.lock(); proxies[session] = v ?? ""; lock.unlock() }
+    static func connected() -> [(name: String, proxy: String?)] {
+        lock.lock(); defer { lock.unlock() }
+        return proxies.map { (names[$0.key] ?? "sin identificar", $0.value.isEmpty ? nil : $0.value) }.sorted { $0.name < $1.name }
+    }
+    static func forget(_ session: String) { lock.lock(); names[session] = nil; proxies[session] = nil; lock.unlock() }
 }
 
 func appendLine(_ url: URL, _ line: Data) {

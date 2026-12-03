@@ -13,6 +13,29 @@ Comando MCP (stdio): `~/.local/bin/aethryon-driver mcp`.
 ## Estado
 Experimental. Probado a mano en un solo equipo; varias funciones del menú y de navegadores no tienen prueba de uso real. Las barreras reducen riesgos, no los eliminan: úsalo bajo tu responsabilidad. Sin licencia publicada: todos los derechos reservados.
 
+## Cambios 0.87.0
+- Etiquetas con nombre y color por perfil, y distintivo sobre cada ventana (borde dorado mientras un agente la usa).
+- Abrir al iniciar sesión, aviso de permiso pendiente, instalación que espera a los agentes, diagnóstico y ganchos de Claude Code (`aethryon-driver hook`).
+- Las páginas internas y paneles de extensión ya no detienen: se ocultan. Direcciones sin esquema se completan con https.
+
+## Cambios 0.86.0
+- Referencias estables entre lecturas.
+- Se leen marcos `blob:` y `about:` de editores (p. ej. WordPress); los de sitios bloqueados no.
+- El puente avisa `tools/list_changed` al reconectar.
+
+## Cambios 0.85.0
+- Ventanas de navegador en cualquier escritorio o en pantalla completa, sin traerlas al frente: `user_browsers` las lista con su perfil y `window=` las elige. Usa dos funciones privadas de macOS para enumerarlas.
+
+## Cambios 0.84.0
+- Ventanas de Chromium sin título: el perfil se lee del botón de la barra de herramientas.
+- `user_browser_find`: busca un sitio en todas las ventanas y pestañas de perfiles permitidos y lo deja al frente.
+
+## Cambios 0.83.0
+- Herramienta `work` (start/end): el ícono respira mientras el agente declara estar trabajando, aunque no envíe solicitudes. Se cierra al desconectarse, pausar, desde el menú o tras 15 min sin ninguna solicitud. Depende de que el agente la llame.
+
+## Cambios 0.82.1
+- El resplandor dorado sigue 30 s después de la última solicitud, para cubrir las pausas del agente; se apaga al pausar.
+
 ## Cambios 0.82.0
 - Perfiles de Chromium: se resuelve el rótulo exacto de la ventana aunque dos perfiles compartan nombre; si alguno de los posibles está bloqueado, no se actúa.
 - Navegadores: árbol, captura, clic y referencias se limitan a la ventana activa revisada.
