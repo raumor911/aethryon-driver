@@ -235,22 +235,24 @@ final class Computer {
         if u.scheme == "about" { return true }
         return (try? Browser.checkURL(u.scheme == "blob" ? String(s.dropFirst(5)) : s)) != nil
     }
-    func tree(_ a: NSRunningApplication) throws -> String {
+    func tree(_ a: NSRunningApplication, query: String = "") throws -> String {
         try needAX()
         let root = AXUIElementCreateApplication(a.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 3)
         var out: [String] = []
         if refs.count > 30_000 { refs.removeAll(); refOwner.removeAll(); known.removeAll() }
-        let web = isBrowser(a), cap = web ? 2000 : 600, deepest = web ? 60 : 30
+        let web = isBrowser(a), cap = web ? 2000 : 600, deepest = web ? 80 : 30
+        let wanted = query.lowercased(); var visited = 0   // con 'query' se recorre mucho más y solo se guardan coincidencias
         func walk(_ e: AXUIElement, _ depth: Int) {
-            if out.count >= cap || depth > deepest || (web && hiddenWeb(e)) { return }
+            visited += 1
+            if out.count >= cap || visited > (wanted.isEmpty ? 6_000 : 20_000) || depth > deepest || (web && hiddenWeb(e)) { return }
             let role = attr(e, kAXRoleAttribute) as? String ?? "?"
             let title = (attr(e, kAXTitleAttribute) as? String) ?? (attr(e, kAXDescriptionAttribute) as? String) ?? ""
             var value = ""
             if isSecure(e) { value = "(campo seguro, oculto)" }
             else if let v = attr(e, kAXValueAttribute) as? String { value = clip(v) }
             else if let v = attr(e, kAXValueAttribute) as? NSNumber { value = v.stringValue }
-            let keep = !title.isEmpty || !value.isEmpty || ["AXButton", "AXTextField", "AXTextArea", "AXCheckBox", "AXPopUpButton", "AXMenuItem", "AXWindow"].contains(role)
+            let keep = (!title.isEmpty || !value.isEmpty || ["AXButton", "AXTextField", "AXTextArea", "AXCheckBox", "AXPopUpButton", "AXMenuItem", "AXWindow"].contains(role)) && (wanted.isEmpty || "\(role) \(title) \(value)".lowercased().contains(wanted))
             if keep {
                 let r: String
                 if let old = known[ElementKey(element: e)] { r = old } else { counter += 1; r = "e\(counter)"; known[ElementKey(element: e)] = r }
@@ -263,23 +265,24 @@ final class Computer {
         var windows = web ? [focusedWindow(a)].compactMap { $0 } : (attr(root, kAXWindowsAttribute) as? [AXUIElement]) ?? []
         if windows.isEmpty && !web { windows = Windows.shared.all(a.processIdentifier).map(\.element) }   // en otro escritorio o pantalla completa
         for w in windows { walk(w, 0) }
-        if out.isEmpty { return "Sin ventanas accesibles." }
+        if out.isEmpty { return wanted.isEmpty || visited <= 1 ? "Sin ventanas accesibles." : "(sin coincidencias para '\(query)' en \(visited) elementos)" }
         return out.joined(separator: "\n") + (out.count >= cap ? "\n(árbol truncado a \(cap) elementos)" : "")
     }
     private func clip(_ v: String) -> String {
         v.count <= 120 ? v : String(v.prefix(120)) + "…(+\(v.count - 120) car.; usa app_read)"
     }
     /// Texto íntegro de un elemento; si no tiene valor propio, el de sus descendientes.
-    func read(_ a: NSRunningApplication, ref: String, offset: Int, max limit: Int) throws -> String {
+    func read(_ a: NSRunningApplication, ref: String?, offset: Int, max limit: Int) throws -> String {
         try needAX()
-        let e = try element(ref, a)
+        // Sin referencia: la página entera de la ventana de trabajo, incluido lo que no está a la vista.
+        guard let e = try ref.map({ try element($0, a) }) ?? mainContent(a) else { throw ToolError("No encontré contenido que leer. Usa app_tree.") }
         if isSecure(e) { throw ToolError("Es un campo seguro; no se lee.") }
         var text = (attr(e, kAXValueAttribute) as? String) ?? ""
         var partial = false
         if text.isEmpty {
             var parts: [String] = [], seen = 0
             func walk(_ x: AXUIElement, _ depth: Int) {
-                if seen >= 6000 || depth > 60 { partial = true; return }
+                if seen >= 25_000 || depth > 80 { partial = true; return }
                 if isSecure(x) || hiddenWeb(x) { return }
                 seen += 1
                 let role = attr(x, kAXRoleAttribute) as? String ?? ""
@@ -290,6 +293,93 @@ final class Computer {
             walk(e, 0); text = parts.joined(separator: "\n")
         }
         return Computer.page(text, offset: offset, max: limit) + (partial ? "\n(el elemento es muy grande: lectura incompleta; lee un elemento más interno)" : "")
+    }
+    private func area(_ r: CGRect?) -> CGFloat { r.map { $0.width * $0.height } ?? 0 }
+    private func rect(_ e: AXUIElement) -> CGRect? {
+        guard let p = attr(e, kAXPositionAttribute), let z = attr(e, kAXSizeAttribute) else { return nil }
+        var o = CGPoint.zero, s = CGSize.zero
+        AXValueGetValue(p as! AXValue, .cgPoint, &o); AXValueGetValue(z as! AXValue, .cgSize, &s)
+        return CGRect(origin: o, size: s)
+    }
+    private func workWindow(_ a: NSRunningApplication) -> AXUIElement? { focusedWindow(a) ?? Windows.shared.all(a.processIdentifier).first?.element }
+    /// En un navegador, la página principal permitida; en otras apps, la ventana.
+    private func mainContent(_ a: NSRunningApplication) -> AXUIElement? {
+        guard let w = workWindow(a) else { return nil }
+        if !isBrowser(a) { return w }
+        var queue = [w], head = 0, best: AXUIElement?
+        while head < queue.count && head < 4000 {
+            let e = queue[head]; head += 1
+            if (attr(e, kAXRoleAttribute) as? String) == "AXWebArea" { if !hiddenWeb(e) && area(rect(e)) > area(best.flatMap(rect)) { best = e }; continue }
+            queue += (attr(e, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+        }
+        return best
+    }
+    /// Qué elemento llevar a la vista para avanzar cerca de una pantalla. Coordenadas con origen arriba.
+    static func scrollTarget(_ frames: [CGRect], view: CGRect, direction: String) -> Int? {
+        let step = view.height * 0.6
+        func pick(_ ok: (CGRect) -> Bool, by: (CGRect, CGRect) -> Bool) -> Int? { frames.indices.filter { ok(frames[$0]) }.min { by(frames[$0], frames[$1]) } }
+        switch direction {
+        case "down": return pick({ $0.minY >= view.maxY + step }, by: { $0.minY < $1.minY }) ?? pick({ $0.minY > view.maxY }, by: { $0.minY > $1.minY })
+        case "up": return pick({ $0.maxY <= view.minY - step }, by: { $0.maxY > $1.maxY }) ?? pick({ $0.maxY < view.minY }, by: { $0.maxY < $1.maxY })
+        case "top": return pick({ _ in true }, by: { $0.minY < $1.minY })
+        case "bottom": return pick({ _ in true }, by: { $0.minY > $1.minY })
+        default: return nil
+        }
+    }
+    private func leaves(_ root: AXUIElement) -> [(element: AXUIElement, frame: CGRect)] {
+        var queue = [root], head = 0, out: [(AXUIElement, CGRect)] = []
+        while head < queue.count && head < 8000 {
+            let e = queue[head]; head += 1
+            if head > 1 && hiddenWeb(e) { continue }
+            let role = attr(e, kAXRoleAttribute) as? String ?? ""
+            if ["AXStaticText", "AXHeading", "AXLink", "AXButton", "AXImage", "AXTextField", "AXTextArea"].contains(role), let r = rect(e), r.width > 1, r.height > 1 { out.append((e, r)) }
+            queue += (attr(e, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+        }
+        return out
+    }
+    /// Desplaza sin traer la app al frente. nil = no se pudo confirmar movimiento.
+    func scrollQuietly(_ a: NSRunningApplication, ref: String?, direction: String) throws -> String? {
+        try needAX()
+        if let r = ref {
+            let e = try element(r, a)
+            if AXUIElementPerformAction(e, "AXScrollToVisible" as CFString) != .success { return nil }
+            return "\(r) quedó a la vista."
+        }
+        guard ["down", "up", "top", "bottom"].contains(direction) else { throw ToolError("'direction' debe ser down, up, top o bottom, o indica 'ref'.") }
+        guard let root = mainContent(a), let w = workWindow(a), let window = rect(w) else { return nil }
+        let top = max(window.minY, rect(root)?.minY ?? window.minY), view = CGRect(x: window.minX, y: top, width: window.width, height: max(100, window.maxY - top))
+        let items = leaves(root)
+        let probe = items.first { view.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
+        func moved(_ x: (element: AXUIElement, frame: CGRect)?) -> Bool { guard let x = x, let now = rect(x.element) else { return false }; return abs(now.minY - x.frame.minY) > 8 }
+        if let i = Computer.scrollTarget(items.map(\.frame), view: view, direction: direction), AXUIElementPerformAction(items[i].element, "AXScrollToVisible" as CFString) == .success {
+            usleep(600_000)
+            if moved(probe) || moved(items[i]) { return "Desplazado hacia \(direction), confirmado." }
+        }
+        wheel(a, view: view, direction: direction, toProcess: true); usleep(600_000)
+        return moved(probe) ? "Desplazado hacia \(direction), confirmado." : nil
+    }
+    private func wheel(_ a: NSRunningApplication, view: CGRect, direction: String, toProcess: Bool) {
+        let amount = direction == "top" || direction == "bottom" ? 100_000 : Int(view.height * 0.8)
+        let delta = Int32(direction == "down" || direction == "bottom" ? -amount : amount)
+        guard let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0) else { return }
+        ev.location = CGPoint(x: view.midX, y: view.midY)
+        if toProcess { ev.postToPid(a.processIdentifier) } else { ev.post(tap: .cghidEventTap) }
+    }
+    /// Con la app al frente: rueda en el centro de la página. Mueve el puntero un instante y lo devuelve.
+    func scrollInFront(_ a: NSRunningApplication, direction: String) throws -> String {
+        try needAX(); try bringFront(a)
+        guard let root = mainContent(a), let w = workWindow(a), let window = rect(w) else { throw ToolError("No pude ubicar la página.") }
+        let top = max(window.minY, rect(root)?.minY ?? window.minY), view = CGRect(x: window.minX, y: top, width: window.width, height: max(100, window.maxY - top))
+        let center = CGPoint(x: view.midX, y: view.midY)
+        Overlay.shared.suspend(true); defer { Overlay.shared.suspend(false) }
+        guard let hit = topElement(at: center), hit.pid == a.processIdentifier else { throw ToolError("Otra ventana cubre la página; no la desplacé.") }
+        if isBrowser(a) && !inFocusedWindow(hit.element, a) { throw ToolError("Otra ventana del navegador cubre la página; no la desplacé.") }
+        try Policy.shared.checkPaused()
+        let before = CGEvent(source: nil)?.location
+        CGWarpMouseCursorPosition(center); usleep(80_000)
+        wheel(a, view: view, direction: direction, toProcess: false); usleep(500_000)
+        if let p = before { CGWarpMouseCursorPosition(p) }
+        return "Desplazamiento hacia \(direction) enviado con la app al frente. Compruébalo en lo que sigue."
     }
     static func page(_ text: String, offset: Int, max limit: Int) -> String {
         if text.isEmpty { return "(sin texto)" }

@@ -5,7 +5,7 @@ final class Activity {
     static let shared = Activity()
     struct Snapshot { var running: [(client: String, tool: String, since: Date)]; var waiting: Int; var sessions: Int; var done: Int; var failed: Int; var tasks: [Task]; var busy: Bool { !running.isEmpty || waiting > 0 || !tasks.isEmpty } }
     /// Trabajo que el agente declaró en curso: entre solicitudes el driver no puede saberlo de otra forma.
-    struct Task { let id: String; let session: String; let client: String; let label: String; let since: Date; var seen: Date }
+    struct Task { let id: String; let session: String; let client: String; let label: String; let since: Date; var seen: Date; var until: Date? = nil }
     /// Sin ninguna solicitud durante este tiempo se da por perdida (agente detenido sin avisar).
     static let silence: TimeInterval = 15 * 60
     private var tasks: [String: Task] = [:]
@@ -21,9 +21,11 @@ final class Activity {
         RunLoop.main.perform(inModes: [.common, .modalPanel, .eventTracking]) { f() }
         CFRunLoopWakeUp(CFRunLoopGetMain())
     }
-    func begin(session: String, client: String, label: String) -> String {
-        lock.lock(); marks += 1; let id = "t\(marks)"; tasks[id] = Task(id: id, session: session, client: client, label: label, since: Date(), seen: Date()); lock.unlock(); changed(); return id
+    func begin(session: String, client: String, label: String, until: Date? = nil) -> String {
+        lock.lock(); marks += 1; let id = "t\(marks)"; tasks[id] = Task(id: id, session: session, client: client, label: label, since: Date(), seen: Date(), until: until); lock.unlock(); changed(); return id
     }
+    /// Hasta cuándo tiene esta conexión una tarea larga aprobada por el usuario.
+    func longRun(session: String, now: Date = Date()) -> Date? { lock.lock(); defer { lock.unlock() }; return tasks.values.filter { $0.session == session }.compactMap(\.until).filter { $0 > now }.max() }
     /// Sin 'id' cierra todas las de esa conexión; nunca las de otra.
     @discardableResult
     func end(session: String, id: String? = nil) -> Int {
@@ -39,7 +41,7 @@ final class Activity {
     func finish(_ n: Int, ok: Bool) { lock.lock(); running[n] = nil; done += 1; if !ok { failed += 1 }; lock.unlock(); changed() }
     func snapshot(now: Date = Date()) -> Snapshot {
         lock.lock(); defer { lock.unlock() }
-        tasks = tasks.filter { now.timeIntervalSince($0.value.seen) <= Activity.silence }
+        tasks = tasks.filter { t in t.value.until.map { now <= $0 } ?? (now.timeIntervalSince(t.value.seen) <= Activity.silence) }   // la larga vive hasta su hora aunque calle
         return Snapshot(running: running.keys.sorted().map { running[$0]! }, waiting: waiting, sessions: sessions, done: done, failed: failed, tasks: tasks.values.sorted { $0.since < $1.since })
     }
 }
@@ -132,6 +134,7 @@ final class Glow {
         guard let b = button(), base != nil else { return }
         if idleSince == nil && !Activity.shared.snapshot().busy { idleSince = Date() }   // una tarea pudo caducar
         if Glow.finished(idle: idleSince.map { Date().timeIntervalSince($0) }, paused: Policy.shared.paused) { timer?.invalidate(); timer = nil; idleSince = nil; restore(); return }
+        if Awake.displayOff { return }
         let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let level = still ? 0.7 : CGFloat((1 - cos(Date().timeIntervalSince(began) / 2.4 * 2 * .pi)) / 2)
         let n = Int((level * CGFloat(Glow.steps)).rounded())

@@ -129,7 +129,7 @@ enum Agents {
         let app = try running(t)
         show(t)
         if !isEmpty(try composer(app, t.webview)) { throw ToolError("La caja de \(t.name) ya tiene texto sin enviar. No lo toco.") }
-        if !approve(t, client, full) {
+        if !approve(t, SessionApps.name(session) == "sin identificar" ? client : SessionApps.name(session), full) {
             audit(session, "agent_send", t.name, "negado")
             throw ToolError("El usuario negó (o no respondió) el mensaje. No reintentes ni busques otra vía.")
         }

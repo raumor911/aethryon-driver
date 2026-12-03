@@ -9,7 +9,8 @@ let blockedBundles: Set<String> = [
     "com.apple.UserNotificationCenter", "com.apple.coreservices.uiagent",
     "com.1password.1password", "com.agilebits.onepassword7", "com.bitwarden.desktop",
     "com.apple.Terminal", "com.apple.ScriptEditor2", "com.apple.Automator", "com.apple.shortcuts", "com.todesktop.230313mzl4w4u92", "com.google.antigravity", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "com.mitchellh.ghostty",
-    "com.trycua.driver", "com.google.GeminiMacOS", "com.nousresearch.hermes"
+    "com.trycua.driver", "com.google.GeminiMacOS", "com.nousresearch.hermes",
+    "ai.elementlabs.lmstudio", "com.electron.ollama", "ai.perplexity.mac", "jan.ai.app", "com.exafunction.windsurf", "dev.zed.Zed", "com.block.goose"
 ]
 /// Navegadores del usuario (con sus sesiones): se autorizan sitio por sitio y, en los basados en Chromium, por perfil.
 let browserApps: [String: (key: String, name: String, data: String?)] = [
@@ -65,14 +66,39 @@ final class Policy {
     func alwaysList() -> [String] { lock.lock(); defer { lock.unlock() }; return always.sorted() }
     // Hermes mantiene una sola conexión MCP durante días (gateway, cron): por eso los permisos caducan.
     static let idleLimit: TimeInterval = 15 * 60, maxAge: TimeInterval = 60 * 60
-    private struct Grant { let created: Date; var used: Date }
+    private struct Grant { let created: Date; var used: Date; var long = false }
     private var grants: [String: [String: Grant]] = [:]   // sesión -> permisos; solo en memoria
 
+    /// Durante una tarea larga aprobada los permisos de sesión no caducan; lo usado en ella termina con ella.
+    static func alive(idle: TimeInterval, age: TimeInterval, usedInLong: Bool, longActive: Bool) -> Bool {
+        if longActive { return true }
+        return !usedInLong && idle <= idleLimit && age <= maxAge
+    }
     private func granted(_ s: String, _ key: String) -> Bool {
         guard var g = grants[s]?[key] else { return false }
+        let now = Date(), long = Activity.shared.longRun(session: s) != nil
+        if !Policy.alive(idle: now.timeIntervalSince(g.used), age: now.timeIntervalSince(g.created), usedInLong: g.long, longActive: long) { grants[s]?[key] = nil; return false }
+        g.used = now; if long { g.long = true }; grants[s]?[key] = g; return true
+    }
+    static let maxHours = 8.0
+    static func longHours(_ wanted: Double) -> Double { min(maxHours, max(0.5, wanted)) }
+    /// Pide tu aprobación para trabajar sin ti. Solo en el hilo de herramientas.
+    func askLongRun(_ session: String, client: String, hours: Double, label: String) -> Date? {
+        let who = friendlyAgent(SessionApps.name(session) == "sin identificar" ? client : SessionApps.name(session))
+        let until = Date().addingTimeInterval(hours * 3600)
+        let r: (approved: Bool, timedOut: Bool) = onMain {
+            Notices.shared.waiting("\(who) quiere trabajar hasta las \(clock(until))")
+            NSSound(named: "Glass")?.play(); NSApp.requestUserAttention(.criticalRequest)
+            let r = Ask.longRun(client: who, hours: hours, until: until, label: label)
+            Notices.shared.answered(timedOut: r.timedOut)
+            return r
+        }
+        audit(session, "tarea-larga", "\(hours) h", r.approved ? "aprobada hasta \(clock(until))" : r.timedOut ? "sin respuesta" : "negado")
+        if !r.approved { return nil }
+        // Lo que ya había caducado no revive por la tarea larga.
         let now = Date()
-        if now.timeIntervalSince(g.used) > Policy.idleLimit || now.timeIntervalSince(g.created) > Policy.maxAge { grants[s]?[key] = nil; return false }
-        g.used = now; grants[s]?[key] = g; return true
+        grants[session] = grants[session]?.filter { Policy.alive(idle: now.timeIntervalSince($0.value.used), age: now.timeIntervalSince($0.value.created), usedInLong: $0.value.long, longActive: false) }
+        return Date().addingTimeInterval(hours * 3600)
     }
 
     // "Permitir siempre": se guarda en disco, por agente, nivel y app o sitio. Solo se crea desde el diálogo.
@@ -123,11 +149,12 @@ final class Policy {
         }
         try checkPaused()
         switch answer {
-        case .session: grants[session, default: [:]][key] = Grant(created: Date(), used: Date())
+        case .session: grants[session, default: [:]][key] = Grant(created: Date(), used: Date(), long: Activity.shared.longRun(session: session) != nil)
         case .once: break
         case .always: lock.lock(); always.insert(Policy.alwaysKey(client, access, target)); saveAlways(); lock.unlock()
         case .timeout:
             audit(session, "permiso", target, "sin respuesta")
+            if Activity.shared.longRun(session: session) != nil { throw ToolError("Nadie respondió el permiso para \(access.rawValue) \(label). Estás en una tarea larga: anótalo como pendiente, sigue con lo que ya tengas permitido y no insistas.") }
             throw ToolError("Nadie respondió el diálogo de permiso (90 s) para \(access.rawValue) \(label); puede que el usuario no lo viera. Avísale y reintenta una sola vez cuando confirme que está frente al Mac.")
         case .deny:
             audit(session, "permiso", target, "negado")
@@ -136,3 +163,5 @@ final class Policy {
         audit(session, "permiso", target, "concedido:\(access.rawValue)")
     }
 }
+
+func clock(_ d: Date) -> String { let f = DateFormatter(); f.dateFormat = Calendar.current.isDateInToday(d) ? "HH:mm" : "dd/MM HH:mm"; return f.string(from: d) }

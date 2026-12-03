@@ -82,3 +82,17 @@ platforms: [macos]
 ## Cambios que afectan a los agentes (0.89.0)
 - El usuario puede detener tu aplicación desde el panel: si una herramienta responde que detuvo tu acceso, no reintentes ni reconectes.
 - Las rutas de envío, perfiles y permisos se administran en Ajustes del driver.
+
+## Tareas de horas sin el usuario (0.91.0)
+- Llama `work` con `state=start`, `label` corto y `hours` (máximo 8). El usuario lo aprueba en su Mac; si no lo aprueba, dilo y no sigas como si lo hubiera hecho.
+- En cuanto se apruebe, mientras sigue presente, pide todos los permisos que usarás: una lectura o acción mínima en cada app, sitio o carpeta.
+- Con la pantalla bloqueada no podrás escribir ni hacer clic en sus apps ni enviar mensajes a otros agentes: trabaja con archivos, Office y el navegador del driver.
+- Si un permiso queda sin respuesta, anótalo como pendiente y sigue con lo demás; no insistas.
+- Guarda avances a disco con frecuencia. Al terminar, `state=end` y deja un resumen de lo hecho y lo pendiente.
+
+## Ver páginas completas y desplazarte (0.92.0)
+- `app_read` sin `ref` devuelve todo el texto de la página de la ventana de trabajo, incluido lo que no está a la vista; sigue con `offset`.
+- `app_scroll(direction="down"|"up"|"top"|"bottom")` o `ref` para llevar un elemento a la vista. Úsalo cuando el contenido carga al bajar; vuelve a leer después. Intenta en segundo plano y, si no puede, pide permiso de control para traer la ventana al frente.
+- `app_tree` admite `offset`; con `query` recorre páginas más largas.
+- En el navegador del driver: `browser_read` y `browser_scroll`.
+- Si te falta una herramienta que `status` lista, tu conversación usa una lista antigua: pide `/reload-mcp` o una conversación nueva.

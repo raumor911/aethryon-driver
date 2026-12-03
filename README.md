@@ -13,6 +13,24 @@ Comando MCP (stdio): `~/.local/bin/aethryon-driver mcp`.
 ## Estado
 Experimental. Probado a mano en un solo equipo; varias funciones del menú y de navegadores no tienen prueba de uso real. Las barreras reducen riesgos, no los eliminan: úsalo bajo tu responsabilidad. Sin licencia publicada: todos los derechos reservados.
 
+## Cambios 0.93.0
+- La instalación ya no espera por las marcas de Claude Code (reiniciar el driver no interrumpe sus conversaciones); sí por solicitudes y tareas de agentes conectados.
+- Cada conversación de Claude Code muestra además el nombre de su carpeta de proyecto (los ganchos envían solo el nombre, no la ruta).
+- «Quién usa Aethryon» muestra cada agente y la aplicación desde la que corre (con su ícono): Claude, VS Code, ChatGPT, Hermes, Terminal y otras. También en diálogos, registros y distintivos.
+
+## Cambios 0.92.0
+- Desplazamiento (`app_scroll`, `browser_scroll`) y lectura de la página completa (`app_read` sin `ref`, `browser_read`); `app_tree` admite `offset` y con `query` recorre páginas más largas.
+- `status` lista las herramientas, para detectar conversaciones con una lista antigua.
+- Ajustes > Agentes detecta los agentes y modelos instalados, muestra si están configurados o conectados y permite conectarlos (con confirmación y respaldo) o copiar su configuración.
+- Las apps de LM Studio, Ollama, Perplexity, Jan, Windsurf, Zed y Goose tampoco se pueden controlar desde el driver.
+- Panel: los navegadores se ven compactos (una línea con los colores de los perfiles permitidos); «Cambiar acceso» los despliega.
+- «Quién usa Aethryon»: agentes trabajando y conectados, con opción de detenerlos.
+
+## Cambios 0.91.0
+- El Mac no se suspende mientras haya una tarea abierta (con corriente; con batería solo si lo activas, hasta 20 %). No cambia ajustes de macOS y la pantalla puede apagarse y bloquearse.
+- Tarea larga: `work` con `hours` (máximo 8) pide aprobación; durante ella los permisos de sesión no caducan y la tarea no se da por perdida por silencio.
+- Con la pantalla apagada no se anima el ícono ni se releen ventanas.
+
 ## Cambios 0.90.0
 - Cristal líquido nativo de macOS 26: panel, diálogos, aviso, distintivos, botones, interruptores, selectores y barra lateral. En versiones anteriores usa materiales translúcidos.
 - Interruptores y selección siguen tu color de acento; la identidad queda en la acción principal, el dorado y los titulares.

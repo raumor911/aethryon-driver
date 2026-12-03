@@ -20,9 +20,9 @@ final class Delegate: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = Delegate.editMenu()
         refresh()
         glow = Glow(base: menuIcon(), button: { [weak self] in self?.item.button }, restore: { [weak self] in self?.refresh() })
-        Activity.shared.onChange = { [weak self] in self?.glow?.update(busy: Activity.shared.snapshot().busy) }
+        Activity.shared.onChange = { [weak self] in self?.glow?.update(busy: Activity.shared.snapshot().busy); Awake.shared.update() }
         Notices.shared.onChange = { [weak self] in self?.refresh() }
-        Notices.shared.start(); Login.firstRun(); Overlay.shared.start()
+        Notices.shared.start(); Login.firstRun(); Overlay.shared.start(); Awake.shared.start()
     }
     /// Sin esto, en una app de la barra no funcionan copiar, pegar ni cerrar con el teclado.
     static func editMenu() -> NSMenu {
@@ -58,7 +58,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
     @objc func openSettings() { settings.open("General") }
     @objc func openRecords() { settings.open("Registros") }
     @objc func diagnose() { settings.open("Diagnóstico") }
-    @objc func pause() { settings.model.togglePause(); panel?.model.refresh() }
+    @objc func pause() { settings.model.togglePause(); Awake.shared.update(); panel?.model.refresh() }
     @objc func quit() { Browser.shared.close(); NSApp.terminate(nil) }
     func applicationWillTerminate(_ n: Notification) { Browser.shared.close(); unlink(socketPath) }
     static func dot(_ c: NSColor) -> NSImage { NSImage(size: NSSize(width: 10, height: 10), flipped: false) { r in c.setFill(); NSBezierPath(ovalIn: r).fill(); return true } }

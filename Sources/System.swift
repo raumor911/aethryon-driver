@@ -67,7 +67,7 @@ enum Diagnostics {
                    "Grabación de pantalla: \(CGPreflightScreenCaptureAccess() ? "concedido" : "FALTA")",
                    "Abrir al iniciar sesión: \(Login.text)", "Notificaciones: \(Notices.shared.state)",
                    "Distintivos sobre ventanas: \(Overlay.shared.enabled ? "activados" : "desactivados")",
-                   "Pausado: \(Policy.shared.paused ? "sí" : "no")", "", "Agentes conectados:"]
+                   "Pausado: \(Policy.shared.paused ? "sí" : "no")", "Mac despierto: \(Awake.shared.status)", "", "Agentes conectados:"]
         let sessions = SessionApps.connected()
         out += sessions.isEmpty ? ["   ninguno"] : sessions.map { s in
             "   \(s.name) · puente \(s.proxy ?? "anterior a 0.87")\(s.proxy == appVersion ? "" : " → reinícialo (o /reload-mcp en Hermes) para ver las herramientas nuevas")" }

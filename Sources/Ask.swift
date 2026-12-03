@@ -75,7 +75,54 @@ struct SendView: View {
     }
 }
 
+/// Aprobación para trabajar sin ti durante horas.
+struct LongView: View {
+    let client: String; let hours: Double; let until: Date; let label: String; let battery: Bool; let seconds: Double; let reply: (Bool) -> Void
+    @State private var left: CGFloat = 1
+    @State private var shown = false
+    private var h: String { hours == hours.rounded() ? "\(Int(hours)) h" : String(format: "%.1f h", hours) }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                if let i = Brand.icon { Image(nsImage: i).resizable().frame(width: 34, height: 34) }
+                Text("TAREA LARGA").font(.system(size: 10.5, weight: .semibold)).kerning(1.4).foregroundStyle(.secondary)
+            }
+            Text("\(client) quiere trabajar sin ti hasta las \(clock(until))").font(Brand.title(22)).fixedSize(horizontal: false, vertical: true)
+            if !label.isEmpty { Text(label).font(.system(size: 13, weight: .semibold)).fixedSize(horizontal: false, vertical: true) }
+            VStack(alignment: .leading, spacing: 7) {
+                point("moon.zzz", "El Mac no se suspenderá por inactividad; la pantalla sí puede apagarse y bloquearse.")
+                point("key", "Los permisos de sesión que le des no caducarán hasta que termine.")
+                point("lock", "Con la pantalla bloqueada no podrá escribir ni hacer clic en tus apps.")
+                point("stop.circle", "Puedes cortarlo en el panel con «Detener» o pausando.")
+                if battery { point("exclamationmark.triangle", "Estás con batería: conecta el cargador o el Mac se suspenderá.") }
+            }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.primary.opacity(0.07)))
+            GeometryReader { g in ZStack(alignment: .leading) { Capsule().fill(Color.primary.opacity(0.1)); Capsule().fill(Brand.gold).frame(width: g.size.width * left) } }.frame(height: 3)
+            Button("Aprobar \(h)") { reply(true) }.buttonStyle(Pill(primary: true))
+            Button { reply(false) } label: { Text("Negar  ↩").frame(maxWidth: .infinity) }.buttonStyle(Pill()).keyboardShortcut(.defaultAction)
+            Text("Sin respuesta, se niega.").font(.system(size: 10.5)).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 22).padding(.bottom, 20).padding(.top, 22).frame(width: 424)
+        .background(Button("") { reply(false) }.keyboardShortcut(.cancelAction).opacity(0))
+        .opacity(shown ? 1 : 0).offset(y: shown ? 0 : 14)
+        .onAppear { withAnimation(Brand.motion(.timingCurve(0.2, 0.7, 0.2, 1, duration: 0.5))) { shown = true }; withAnimation(.linear(duration: seconds)) { left = 0 } }
+    }
+    private func point(_ icon: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 9) { Image(systemName: icon).frame(width: 16).foregroundStyle(.secondary); Text(text).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true) }
+    }
+}
+
 enum Ask {
+    static func longPanel(client: String, hours: Double, until: Date, label: String, battery: Bool, reply: @escaping (Bool) -> Void) -> NSPanel {
+        glassPanel(LongView(client: client, hours: hours, until: until, label: label, battery: battery, seconds: seconds, reply: reply))
+    }
+    static func longRun(client: String, hours: Double, until: Date, label: String) -> (approved: Bool, timedOut: Bool) {
+        var yes: Bool?
+        let opened = Date()
+        modal(longPanel(client: client, hours: hours, until: until, label: label, battery: !Awake.power().ac && !Awake.shared.onBattery) { v in
+            if Date().timeIntervalSince(opened) < Ask.settle { return }
+            yes = v; NSApp.stopModal() }, seconds: seconds)
+        return (yes ?? false, yes == nil)
+    }
     static let seconds: Double = 90
     static func panel(_ q: Question, reply: @escaping (Answer) -> Void) -> NSPanel { glassPanel(AskView(q: q, seconds: seconds, reply: reply)) }
     static func glassPanel<V: View>(_ view: V) -> NSPanel {

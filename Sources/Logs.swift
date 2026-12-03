@@ -43,10 +43,18 @@ func hostApplication() -> String {
 }
 func hostLabel(_ paths: [String]) -> String {
     func has(_ s: String) -> Bool { paths.contains { $0.contains(s) } }
+    if has("Antigravity") { return "Antigravity" }
+    if has("Cursor.app") { return "Cursor" }
     if has("/.vscode/extensions/") || has("Visual Studio Code.app") || has("Code Helper") { return "VS Code" }
     if has("/.hermes/") || has("Hermes.app") { return "Hermes" }
+    if has("ChatGPT Classic.app") { return "ChatGPT Classic" }
     if has("ChatGPT.app") { return "ChatGPT" }
+    if has("LM Studio.app") || has("/.lmstudio/") { return "LM Studio" }
     if has("Claude.app") || has("/Application Support/Claude/") { return "Claude escritorio" }
-    if has("Antigravity") || has("Gemini") { return "Gemini" }
+    if has("Gemini") { return "Gemini" }
+    if has("Terminal.app") { return "Terminal" }
+    if has("iTerm.app") { return "iTerm" }
+    if has("Warp.app") { return "Warp" }
+    if has("Ghostty.app") { return "Ghostty" }
     return "otra"
 }

@@ -14,17 +14,53 @@ enum Brand {
     static var icon: NSImage? { Bundle.main.url(forResource: "AppIcon", withExtension: "icns").flatMap { NSImage(contentsOf: $0) } }
 }
 
-/// Nombre que se lee, a partir de "Aplicación - cliente".
-func friendlyAgent(_ raw: String) -> String {
+/// Quién es el agente y desde qué aplicación corre, a partir de "Aplicación - cliente".
+struct Origin { let agent: String; let app: String?; var bundles: [String] = [] }
+
+private let hostApps: [String: (name: String, bundles: [String])] = [
+    "VS Code": ("VS Code", ["com.microsoft.VSCode"]), "Hermes": ("Hermes", ["com.nousresearch.hermes"]),
+    "ChatGPT": ("ChatGPT", ["com.openai.codex"]), "ChatGPT Classic": ("ChatGPT Classic", ["com.openai.chat"]),
+    "Claude escritorio": ("Claude", ["com.anthropic.claudefordesktop"]), "Cursor": ("Cursor", ["com.todesktop.230313mzl4w4u92"]),
+    "LM Studio": ("LM Studio", ["ai.elementlabs.lmstudio"]), "Antigravity": ("Antigravity", ["com.google.antigravity"]),
+    "Gemini": ("Gemini", ["com.google.GeminiMacOS"]), "Terminal": ("Terminal", ["com.apple.Terminal"]),
+    "iTerm": ("iTerm", ["com.googlecode.iterm2"]), "Warp": ("Warp", ["dev.warp.Warp-Stable"]), "Ghostty": ("Ghostty", ["com.mitchellh.ghostty"])]
+
+func origin(_ raw: String) -> Origin {
     let parts = raw.components(separatedBy: " - "), client = (parts.last ?? raw).lowercased(), host = parts.count > 1 ? parts[0] : ""
     let name: String
     if client.contains("hermes") { name = "Hermes" }
-    else if client.contains("codex") { name = "Codex" }
+    else if client.contains("codex") { name = "Codex (GPT)" }
     else if client.contains("prueba") { name = "Claude Code (prueba)" }
+    else if client.contains("claude-ai") { name = "Claude" }
+    else if client.contains("cursor") { name = "Cursor" }
+    else if client.contains("windsurf") { name = "Windsurf" }
+    else if client.contains("antigravity") { name = "Antigravity" }
+    else if client.contains("lm studio") || client.contains("lmstudio") { name = "LM Studio" }
+    else if client.contains("opencode") { name = "OpenCode" }
     else if client.contains("claude") { name = "Claude Code" }
     else if client.contains("gemini") { name = "Gemini" }
     else { name = parts.last ?? raw }
-    return host == "VS Code" || host == "ChatGPT" ? "\(name) en \(host)" : name
+    guard let h = hostApps[host] else { return Origin(agent: name, app: nil) }
+    return Origin(agent: name, app: h.name, bundles: h.bundles)
+}
+
+/// Nombre completo en una línea, para diálogos, registros y distintivos.
+func friendlyAgent(_ raw: String) -> String {
+    let o = origin(raw)
+    guard let app = o.app, app != o.agent else { return o.agent }
+    return "\(o.agent) en \(app)"
+}
+
+/// Ícono de la aplicación desde la que corre un agente.
+enum AppIcons {
+    private static var cache: [String: NSImage] = [:]
+    static func icon(_ bundles: [String]) -> NSImage? {
+        for b in bundles {
+            if let i = cache[b] { return i }
+            if let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: b) { let i = NSWorkspace.shared.icon(forFile: u.path); cache[b] = i; return i }
+        }
+        return nil
+    }
 }
 
 /// Botón de cristal. 'onDark' va plano porque ya está sobre una pieza de cristal teñido.

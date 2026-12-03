@@ -18,6 +18,13 @@ func selftest(_ url: String) -> Int32 {
         _ = try b.open(URL(string: url)!)
         var s = try b.snapshot()
         check("snapshot lee el texto", s.contains("Página de prueba sintética"))
+        try b.lengthen()
+        let low = try b.scroll("down", ref: nil), bottom = try b.scroll("bottom", ref: nil), high = try b.scroll("top", ref: nil)
+        check("desplaza la página y vuelve arriba", !low.hasPrefix("Posición 0 ") && bottom.contains("final de la página") && high.hasPrefix("Posición 0 "))
+        check("lee el texto completo", try b.fullText().contains("Página de prueba sintética"))
+        check("dirección inválida rechazada", fails { _ = try b.scroll("alert(1)", ref: nil) })
+        let frames = (0..<30).map { CGRect(x: 0, y: CGFloat($0) * 100, width: 50, height: 20) }, view = CGRect(x: 0, y: 0, width: 800, height: 600)
+        check("elige a dónde avanzar al desplazar", Computer.scrollTarget(frames, view: view, direction: "down") == 10 && Computer.scrollTarget(frames, view: view.offsetBy(dx: 0, dy: 1500), direction: "up") == 11 && Computer.scrollTarget(frames, view: view, direction: "bottom") == 29 && Computer.scrollTarget(frames, view: view, direction: "up") == nil)
         check("contraseña oculta", !s.contains("valor-ficticio"))
         _ = try b.type(ref(s, "Nombre"), "Prueba 123")
         _ = try b.click(ref(s, "Saludar"))
@@ -81,7 +88,7 @@ func selftest(_ url: String) -> Int32 {
         check("lo interno no detiene la página", site(["chrome://omnibox-popup.top-chrome/", "https://sub.sitio.test/exportar", "chrome-extension://abc/panel.html"]) == "sub.sitio.test" && site(["chrome://newtab/"]) == nil && site(["blob:https://sub.sitio.test/x"]) == "sub.sitio.test")
         check("sitio bloqueado sigue deteniendo", fails { _ = try Computer.site(of: [URL(string: "https://sitio.test/")!, URL(string: "https://claude.ai/x")!]) })
         check("completa direcciones sin esquema", Browser.complete("sub.dominio.test/exportar?x=1") == "https://sub.dominio.test/exportar?x=1" && Browser.complete("javascript:alert(1)") == "javascript:alert(1)" && Browser.complete("file:///etc") == "file:///etc")
-        check("nombres legibles", friendlyAgent("Hermes - hermes-agent") == "Hermes" && friendlyAgent("VS Code - codex-mcp-client") == "Codex en VS Code" && friendlyAgent("otra - mi-bot") == "mi-bot")
+        check("nombres legibles", friendlyAgent("Hermes - hermes-agent") == "Hermes" && friendlyAgent("VS Code - codex-mcp-client") == "Codex (GPT) en VS Code" && friendlyAgent("otra - mi-bot") == "mi-bot")
         Policy.shared.stop(agent: "x - prueba", true); let was = Policy.shared.isStopped("x - prueba"); Policy.shared.stop(agent: "x - prueba", false)
         check("detener y reactivar un agente", was && !Policy.shared.isStopped("x - prueba"))
         let area = NSSize(width: 1000, height: 700), chip = NSSize(width: 120, height: 27)
@@ -92,6 +99,33 @@ func selftest(_ url: String) -> Int32 {
         let lines = History.parse("{\"ts\":\"2026-01-02T03:04:05Z\",\"session\":\"A\",\"tool\":\"app_tree\",\"target\":\"x\",\"outcome\":\"error: demo\",\"app\":\"Hermes - hermes-agent\"}\nbasura\n{\"ts\":\"2026-01-02T03:04:06Z\",\"session\":\"menu\",\"tool\":\"ruta\",\"target\":\"a>b\",\"outcome\":\"activada\"}")
         check("registro legible y problemas", lines.count == 2 && lines[0].app == "Hermes" && lines[0].action == "Leer app" && lines[0].problem && lines[1].app == "Tú" && !lines[1].problem)
         check("ningún aviso dura menos de 15 segundos", Toast.lifetime(3) == 15 && Toast.lifetime(40) == 40 && Toast.minimum >= 15)
+        let now = Date()
+        _ = Activity.shared.begin(session: "y", client: "a", label: "", until: now.addingTimeInterval(3 * 3600))
+        check("tarea larga vive hasta su hora aunque calle", Activity.shared.snapshot(now: now.addingTimeInterval(2 * 3600)).busy && Activity.shared.longRun(session: "y") != nil && Activity.shared.longRun(session: "z") == nil && !Activity.shared.snapshot(now: now.addingTimeInterval(3 * 3600 + 5)).busy)
+        check("permisos solo se alargan durante la tarea larga", Policy.alive(idle: 7200, age: 7200, usedInLong: false, longActive: true) && !Policy.alive(idle: 10, age: 10, usedInLong: true, longActive: false) && !Policy.alive(idle: 16 * 60, age: 20 * 60, usedInLong: false, longActive: false) && Policy.alive(idle: 60, age: 600, usedInLong: false, longActive: false))
+        check("horas de tarea larga acotadas", Policy.longHours(24) == 8 && Policy.longHours(0.01) == 0.5 && Policy.longHours(3) == 3)
+        check("mantener despierto solo con trabajo y energía", Awake.shouldHold(enabled: true, working: true, ac: true, battery: nil, allowBattery: false) && !Awake.shouldHold(enabled: true, working: false, ac: true, battery: 90, allowBattery: true) && !Awake.shouldHold(enabled: true, working: true, ac: false, battery: 90, allowBattery: false) && !Awake.shouldHold(enabled: true, working: true, ac: false, battery: 15, allowBattery: true) && !Awake.shouldHold(enabled: false, working: true, ac: true, battery: 90, allowBattery: true))
+        func prow(_ on: Bool) -> ProfileRow { ProfileRow(id: UUID().uuidString, name: "p", email: "", color: .gray, allowed: on, windows: 1) }
+        check("navegadores compactos en una línea", browserSummary(BrowserRow(id: "c", name: "C", allowed: true, profiles: [prow(true), prow(true), prow(false)])) == "2 perfiles permitidos · 1 bloqueado" && browserSummary(BrowserRow(id: "s", name: "S", allowed: true, profiles: [])) == "permitido" && browserSummary(BrowserRow(id: "c", name: "C", allowed: false, profiles: [prow(true)])) == "cerrado a los agentes")
+        let base = Data("{\"preferences\":{\"a\":1},\"mcpServers\":{\"otro\":{\"command\":\"x\"}}}".utf8)
+        func obj(_ d: Data) -> JSON { (try? JSONSerialization.jsonObject(with: d)) as? JSON ?? [:] }
+        let added = (try? Clients.addJSON(base, root: "mcpServers", typed: false)) ?? Data()
+        let servers = obj(added)["mcpServers"] as? JSON ?? [:]
+        let removed = obj((try? Clients.removeJSON(added, root: "mcpServers")) ?? Data())
+        check("conectar un cliente conserva lo demás", obj(added)["preferences"] != nil && servers.count == 2 && (removed["mcpServers"] as? JSON)?.count == 1 && removed["preferences"] != nil && obj((try? Clients.addJSON(nil, root: "servers", typed: true)) ?? Data())["servers"] != nil)
+        check("no pisa archivos raros ni otro servidor", fails { _ = try Clients.addJSON(Data("// comentario\n{}".utf8), root: "mcpServers", typed: false) } && fails { _ = try Clients.addJSON(Data("{\"mcpServers\":{\"aeth\":{\"command\":\"otra-cosa\"}}}".utf8), root: "mcpServers", typed: false) })
+        let toml = "model = \"x\"\n\n[mcp_servers.otro]\ncommand = \"y\"\n"
+        let with = (try? Clients.addTOML(toml)) ?? ""
+        check("configuración TOML se añade y se quita", with.contains("[mcp_servers.aeth]") && (try? Clients.addTOML(with)) == with && !Clients.removeTOML(with).contains("aeth") && Clients.removeTOML(with).contains("[mcp_servers.otro]"))
+        check("apps de modelos nuevas no se controlan", fails { try Computer.shared.ensureAllowed("ai.elementlabs.lmstudio", "LM Studio") })
+        let stage = NSRect(x: 0, y: 0, width: 900, height: 700)
+        check("captura fuera del fondo no revienta", captureArea(NSRect(x: 3000, y: 100, width: 400, height: 400), stage) == nil && captureArea(NSRect(x: 100, y: 100, width: 100, height: 100), stage) == NSRect(x: 76, y: 76, width: 148, height: 148))
+        check("se ve desde qué aplicación corre cada agente", friendlyAgent("Claude escritorio - claude-code") == "Claude Code en Claude" && friendlyAgent("VS Code - claude-code") == "Claude Code en VS Code" && friendlyAgent("ChatGPT - codex-mcp-client") == "Codex (GPT) en ChatGPT" && friendlyAgent("Hermes - hermes-agent") == "Hermes" && origin("otra - claude-code").app == nil)
+        check("reconoce terminal y editores", hostLabel(["/bin/zsh", "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"]) == "Terminal" && hostLabel(["/Applications/Antigravity.app/Contents/Frameworks/Antigravity Code Helper"]) == "Antigravity" && hostLabel(["/Applications/ChatGPT Classic.app/Contents/MacOS/x"]) == "ChatGPT Classic")
+        Hooks.apply(event: "PreToolUse", key: "desde", host: "VS Code", project: "/Users/x/Proyectos/Demo")
+        check("distingue conversaciones por su proyecto", Activity.shared.snapshot().tasks.contains { $0.session == "claude:desde" && $0.label == "Demo" } && projectName(nil) == "")
+        check("los ganchos dicen desde dónde corre Claude Code", Activity.shared.snapshot().tasks.contains { $0.session == "claude:desde" && friendlyAgent($0.client) == "Claude Code en VS Code" })
+        Hooks.apply(event: "Stop", key: "desde")
         check("distingue copias automatizadas", UserBrowsers.isAutomation(["x", "--headless=new"]) && !UserBrowsers.isAutomation(["x", "--restart"]))
         check("reconoce quién envía", Agents.sender("codex-mcp-client") == "gpt" && Agents.sender("hermes-agent") == "hermes" && Agents.sender("otro") == nil)
         check("VS Code es su propia familia en las rutas", Agents.familyOf("vscode-codex") == "vscode" && Agents.familyOf("vscode-claude") == "vscode" && Agents.sender("Visual Studio Code") == "vscode")
@@ -110,6 +144,12 @@ func selftest(_ url: String) -> Int32 {
     return failures == 0 ? 0 : 1
 }
 
+/// Zona a capturar: la ventana con margen, sin salirse del fondo de ejemplo. nil si quedó fuera.
+func captureArea(_ window: NSRect, _ stage: NSRect) -> NSRect? {
+    let r = window.insetBy(dx: -24, dy: -24).intersection(stage)
+    return r.isNull || r.isEmpty ? nil : r
+}
+
 /// Dibuja el panel y el diálogo con datos de ejemplo a PNG, para revisar el diseño sin permisos ni datos reales.
 func preview(_ dir: String) -> Int32 {
     auditEnabled = false
@@ -120,7 +160,8 @@ func preview(_ dir: String) -> Int32 {
     back.isReleasedWhenClosed = false; back.level = .floating; back.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
     back.contentView = NSHostingView(rootView: Backdrop()); back.orderFrontRegardless()
     func grab(_ name: String, _ f: NSRect) {
-        let r = f.insetBy(dx: -24, dy: -24).intersection(stage), top = screen.height - r.maxY
+        guard let r = captureArea(f, stage) else { print("\(name): la ventana quedó fuera del fondo de ejemplo; no se capturó"); return }
+        let top = screen.height - r.maxY
         let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
         p.arguments = ["-x", "-R\(Int(r.minX)),\(Int(top)),\(Int(r.width)),\(Int(r.height))", dir + "/" + name]; try? p.run(); p.waitUntilExit()
     }
@@ -131,18 +172,22 @@ func preview(_ dir: String) -> Int32 {
         RunLoop.main.run(until: Date().addingTimeInterval(1.4)); grab(name, w.frame); w.orderOut(nil)
     }
     let m = PanelModel(); m.scanned = true
-    m.agents = [AgentRow(id: "a", name: "Hermes en Blog", detail: "3 min · revisar entradas · última solicitud hace 12 s", working: true, stopped: false, external: false)]
+    m.agents = [AgentRow(id: "a", name: "Hermes en Blog", detail: "3 min · revisar entradas · última solicitud hace 12 s", working: true, stopped: false, external: false, from: origin("Hermes - hermes-agent")),
+                AgentRow(id: "b", name: "Claude Code", detail: "1 min", working: true, stopped: false, external: true, from: origin("VS Code - claude-code"), project: "proyecto-demo")]
     func p(_ id: String, _ n: String, _ c: Color, _ on: Bool, _ w: Int) -> ProfileRow { ProfileRow(id: id, name: n, email: "correo@ejemplo.test", color: c, allowed: on, windows: w) }
     m.browsers = [BrowserRow(id: "c", name: "Google Chrome", allowed: true, profiles: [p("1", "Blog", Brand.gold, true, 1), p("2", "Oficina", .blue, true, 2), p("3", "Personal", .gray, false, 0)])]
+    m.expanded = false; m.connected = [ConnectedAgent(id: "Codex (GPT) en ChatGPT", apps: ["ChatGPT - codex-mcp-client"]), ConnectedAgent(id: "Claude Code en Claude", apps: ["Claude escritorio - claude-code"])]
     let anchor = back.contentView!, pop = NSPopover(), host = NSHostingController(rootView: PanelView(model: m)); host.sizingOptions = [.preferredContentSize]
     pop.contentViewController = host; pop.animates = false
     pop.show(relativeTo: NSRect(x: stage.width / 2, y: stage.height - 30, width: 1, height: 1), of: anchor, preferredEdge: .minY)
     NSApp.activate(ignoringOtherApps: true); RunLoop.main.run(until: Date().addingTimeInterval(1.4))
-    if let w = host.view.window { w.makeKey(); w.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1); RunLoop.main.run(until: Date().addingTimeInterval(0.4)); grab("panel.png", w.frame) }
+    if let w = host.view.window { w.makeKey(); w.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1); RunLoop.main.run(until: Date().addingTimeInterval(0.4)); grab("panel.png", w.frame)
+        m.expanded = true; RunLoop.main.run(until: Date().addingTimeInterval(0.9)); grab("panel-abierto.png", w.frame) }
     pop.performClose(nil)
     // El diálogo se prueba como en la app: en modo modal, con datos de ejemplo; no concede nada.
     let modalShot = Timer(timeInterval: 2.2, repeats: false) { _ in
-        if let w = NSApp.modalWindow { grab("permiso.png", w.frame) }
+        if let w = NSApp.modalWindow {   // el diálogo sale donde está el puntero: se trae al fondo de ejemplo
+            w.setFrameOrigin(NSPoint(x: stage.midX - w.frame.width / 2, y: stage.midY - w.frame.height / 2)); usleep(500_000); grab("permiso.png", w.frame) }
         NSApp.abortModal()
     }
     RunLoop.main.add(modalShot, forMode: .modalPanel)
@@ -159,6 +204,8 @@ func preview(_ dir: String) -> Int32 {
         ProfileRow(id: "2", name: "Perfil 2", email: "otro@ejemplo.test", color: .blue, allowed: false, windows: 0, base: "Perfil 2", custom: "", colorKey: "azul")])]
     s.sites = ["c": [SiteRow(host: "blog.ejemplo.com", tabs: 2, allowed: true)]]
     s.routes = ["hermes>claude", "claude>gpt"]
+    func demoClient(_ id: String, _ on: Bool, _ live: Bool) -> ClientState { ClientState(app: Clients.catalog.first { $0.id == id }!, configured: on, connected: live) }
+    s.clients = [demoClient("hermes", true, true), demoClient("claude-desktop", false, false), demoClient("codex", true, false), demoClient("antigravity", false, false), demoClient("ollama", false, false)]
     s.grants = [describeGrant("hermes-agent|CONTROLAR|sitio:chrome:blog.ejemplo.com#chrome/x", profile: { _ in "Blog" }), describeGrant("codex-mcp-client|VER|files:icloud")]
     s.counters = "0 en curso · 0 en espera · 2 conexiones · 14 atendidas (1 con error)"; s.usage = ["Total: CPU 0.4 % · RAM 96 MB (0.6 % del equipo)", "   Driver: CPU 0.4 % · RAM 72 MB"]
     s.report = "Aethryon Driver (datos de ejemplo)\nAccesibilidad: concedido"
@@ -169,6 +216,7 @@ func preview(_ dir: String) -> Int32 {
         s.tab = t.name
         shot(SettingsController.window(SettingsView(model: s)), "ajustes-\(i + 1).png")
     }
+    shot(Ask.longPanel(client: "Hermes (ejemplo)", hours: 4, until: Date().addingTimeInterval(4 * 3600), label: "Ordenar los archivos del proyecto de ejemplo", battery: false) { _ in }, "tarea-larga.png")
     let msg = Ask.glassPanel(SendView(client: "Hermes", target: "ChatGPT", send: true, text: "[Mensaje de otro agente (Hermes) vía Aethryon Driver.]\nTexto de ejemplo para revisar antes de enviar.", seconds: 60) { _ in })
     shot(msg, "mensaje.png")
     let demo = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 720, height: 420), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -202,17 +250,22 @@ case "mcp":
     runProxy(bundle: exe.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)
 case "selftest": exit(selftest(argv.count > 2 ? argv[2] : ""))
 case "version": print(appVersion)
+case "clients":   // agentes y modelos instalados, y si su configuración ya menciona el driver
+    for c in Clients.detect() { print("\(c.app.name): \({ if case .unsupported = c.app.setup { return "sin conexión directa" }; return c.configured ? "configurado" : "sin configurar" }() as String)") }
+    exit(0)
 case "preview": exit(preview(argv.count > 2 ? argv[2] : NSTemporaryDirectory()))
 case "busy":   // 0 = libre; 1 = hay trabajo de agentes en curso
     let own = ProcessInfo.processInfo.environment["CLAUDE_CODE_SESSION_ID"]
     let r = askApp("aethryon/busy", own.map { ["except": $0] } ?? [:], wait: true)?["result"] as? JSON ?? [:]
     let running = r["running"] as? Int ?? 0, tasks = r["tasks"] as? Int ?? 0, asking = r["permission"] as? Bool ?? false
     let recent = r["recent"] as? Int ?? 0
+    for m in r["marks"] as? [String] ?? [] { print("Claude Code trabajando (no frena la instalación): \(m)") }
     if running + tasks + recent == 0 && !asking { exit(0) }
-    print("solicitudes: \(running), tareas: \(tasks), agentes con actividad en el último minuto: \(recent)\(asking ? ", diálogo de permiso abierto" : "")"); exit(1)
+    let who = (r["who"] as? [String] ?? []).joined(separator: "; ")
+    print("solicitudes: \(running), tareas: \(tasks)\(who.isEmpty ? "" : " [\(who)]"), agentes con actividad en el último minuto: \(recent)\(asking ? ", diálogo de permiso abierto" : "")"); exit(1)
 case "hook":   // lee el evento de Claude Code por la entrada estándar; solo usa su nombre y el id de la conversación
     if let e = (try? JSONSerialization.jsonObject(with: FileHandle.standardInput.readDataToEndOfFile())) as? JSON,
-       let event = e["hook_event_name"] as? String, let key = e["session_id"] as? String { _ = askApp("aethryon/hook", ["event": event, "key": key], wait: true) }
+       let event = e["hook_event_name"] as? String, let key = e["session_id"] as? String { _ = askApp("aethryon/hook", ["event": event, "key": key, "host": hostApplication(), "project": projectName(e["cwd"] as? String)], wait: true) }
     exit(0)
 case "serve":
     if let s = connectSocket() { close(s); exit(0) }   // ya hay una instancia
@@ -220,5 +273,5 @@ case "serve":
     let d = Delegate(); app.delegate = d
     app.setActivationPolicy(.accessory)
     app.run()
-default: print("uso: aethryon-driver [serve|mcp|selftest URL|version|busy|hook|preview DIR]"); exit(2)
+default: print("uso: aethryon-driver [serve|mcp|selftest URL|version|busy|hook|preview DIR|clients]"); exit(2)
 }

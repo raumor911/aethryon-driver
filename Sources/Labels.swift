@@ -91,7 +91,7 @@ final class Overlay {
     /// Identificar ventanas puede tardar: se hace fuera del hilo principal.
     func refresh() {
         DispatchQueue.main.async { [self] in
-            guard enabled, !scanning, AXIsProcessTrusted() else { return }
+            guard enabled, !scanning, !Awake.displayOff, AXIsProcessTrusted() else { return }
             scanning = true
             DispatchQueue.global(qos: .utility).async { [self] in
                 var found: [CGWindowID: (pid: pid_t, text: String, color: NSColor)] = [:]

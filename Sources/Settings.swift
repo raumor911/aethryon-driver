@@ -53,12 +53,18 @@ final class SettingsModel: ObservableObject {
     @Published var loginText = ""
     @Published var loginNeedsApproval = false
     @Published var noticesOn = true
+    @Published var awakeOn = true
+    @Published var awakeBattery = false
+    @Published var awakeStatus = ""
     @Published var noticesState = ""
     @Published var badgesOn = true
     @Published var badgeMode = BadgeMode.always
     @Published var badgeCorner = Corner.bottomLeft
     @Published var badgeCompact = false
     @Published var routes: Set<String> = []
+    @Published var clients: [ClientState] = []
+    @Published var clientMessage = ""
+    private var detecting = false
     @Published var grants: [GrantItem] = []
     @Published var logs: [LogItem] = []
     @Published var history: [LogEntry] = []
@@ -93,6 +99,7 @@ final class SettingsModel: ObservableObject {
         paused = p.paused
         loginOn = Login.status == .enabled; loginText = Login.text; loginNeedsApproval = Login.status == .requiresApproval
         noticesOn = Notices.shared.enabled; noticesState = Notices.shared.state
+        awakeOn = Awake.shared.enabled; awakeBattery = Awake.shared.onBattery; awakeStatus = Awake.shared.status
         badgesOn = o.enabled; badgeMode = o.mode; badgeCorner = o.corner; badgeCompact = o.compact
         var r: Set<String> = []
         for f in Agents.family { for t in Agents.family where f.id != t.id && p.route(f.id, t.id) { r.insert("\(f.id)>\(t.id)") } }
@@ -106,7 +113,27 @@ final class SettingsModel: ObservableObject {
             .prefix(20).map { LogItem(id: $0, name: $0.deletingPathExtension().lastPathComponent, when: $0.modified.map(when.string(from:)) ?? "") }
         if tab == "Navegadores" { scan() }
         if tab == "Registros" { readHistory() }
+        if tab == "Agentes" { detectClients() }
         if tab == "Diagnóstico" { measure() }
+    }
+    private func detectClients() {
+        if detecting { return }; detecting = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let c = Clients.detect()
+            DispatchQueue.main.async { guard let me = self else { return }; me.clients = c; me.detecting = false }
+        }
+    }
+    func copy(_ text: String, _ message: String) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string); clientMessage = message }
+    /// Modificar la configuración de otra app siempre pasa por tu confirmación.
+    func change(_ c: ClientApp, connect: Bool) {
+        guard live, let u = Clients.url(c) else { return }
+        let a = NSAlert(); a.messageText = connect ? "Conectar \(c.name) con Aethryon" : "Quitar Aethryon de \(c.name)"
+        a.informativeText = "Se modificará \((u.path as NSString).abbreviatingWithTildeInPath) y se guardará un respaldo. \(c.note)\n\(connect ? "Conectarlo no le concede nada: cada app, sitio o carpeta seguirá pidiendo tu permiso." : "")"
+        a.addButton(withTitle: "Cancelar"); a.addButton(withTitle: connect ? "Conectar" : "Quitar").keyEquivalent = ""
+        NSApp.activate(ignoringOtherApps: true)
+        guard a.runModal() == .alertSecondButtonReturn else { return }
+        do { clientMessage = try Clients.apply(c, connect: connect) } catch { clientMessage = (error as? ToolError)?.message ?? error.localizedDescription }
+        detectClients()
     }
     private func readHistory() {
         if reading { return }; reading = true
@@ -174,6 +201,8 @@ final class SettingsModel: ObservableObject {
     func togglePause() { apply { Policy.shared.paused.toggle(); if Policy.shared.paused { Policy.shared.revokeAll(); Activity.shared.clearTasks() }; audit("menu", "ajuste", "pausa", Policy.shared.paused ? "activada" : "desactivada") } }
     func toggleLogin() { apply { Login.set(Login.status != .enabled) } }
     func toggleNotices() { apply { Notices.shared.enabled.toggle() } }
+    func toggleAwake() { apply { Awake.shared.enabled.toggle() } }
+    func toggleAwakeBattery() { apply { Awake.shared.onBattery.toggle() } }
     func toggleBadges() { apply { Overlay.shared.enabled.toggle(); Overlay.shared.refresh() } }
     func set(mode: BadgeMode) { badgeMode = mode; apply { Overlay.shared.mode = mode } }
     func set(corner: Corner) { badgeCorner = corner; apply { Overlay.shared.corner = corner } }
@@ -358,6 +387,16 @@ struct SettingsView: View {
                 Switch(on: model.noticesOn, label: "Avisarme de permisos pendientes", states: ("activado", "desactivado")) { model.toggleNotices() }
             }
         }
+        Caption(text: "Tareas largas")
+        Card {
+            Line(title: "Mantener el Mac despierto mientras haya una tarea", sub: "La pantalla puede apagarse y bloquearse. Ahora: \(model.awakeStatus). Cerrar la tapa sin monitor externo sí lo suspende.") {
+                Switch(on: model.awakeOn, label: "Mantener el Mac despierto", states: ("activado", "desactivado")) { model.toggleAwake() }
+            }
+            Divider()
+            Line(title: "También con batería", sub: "Se deja de pedir al llegar a \(Awake.batteryFloor) %.") {
+                Switch(on: model.awakeBattery, label: "También con batería", states: ("activado", "desactivado")) { model.toggleAwakeBattery() }
+            }
+        }
         Card { Line(title: "Salir de Aethryon Driver", sub: "Los agentes pierden el acceso hasta que vuelvas a abrirlo.") { Button("Salir") { quit() }.buttonStyle(Pill()) } }
     }
 
@@ -412,7 +451,31 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var agents: some View {
-        title("Agentes", "Quién puede escribirle a quién. Aun con la ruta encendida, apruebas cada mensaje.")
+        title("Agentes", "Los modelos y agentes instalados en este Mac, y quién puede escribirle a quién.")
+        Caption(text: "En este Mac")
+        if !model.clientMessage.isEmpty { Text(model.clientMessage).font(.system(size: 12, weight: .medium)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled) }
+        Card {
+            if model.clients.isEmpty { Line(title: "Buscando…") { EmptyView() } }
+            ForEach(model.clients) { c in
+                Line(title: c.app.name, sub: clientStatus(c)) {
+                    Circle().fill(c.connected ? Color.green : c.configured ? Brand.gold : Color.secondary.opacity(0.4)).frame(width: 8, height: 8).accessibilityHidden(true)
+                    switch c.app.setup {
+                    case .unsupported: EmptyView()
+                    case .manual: Button("Copiar") { model.copy(Clients.snippet(c.app), "Copiada la configuración de \(c.app.name). Pégala en \(c.app.config.map { "~/" + $0 } ?? "sus ajustes de MCP").") }.buttonStyle(Pill())
+                    default:
+                        Button("Copiar") { model.copy(Clients.snippet(c.app), "Copiada la configuración de \(c.app.name).") }.buttonStyle(Pill())
+                        Button(c.configured ? "Quitar" : "Conectar") { model.change(c.app, connect: !c.configured) }.buttonStyle(Pill(primary: false, selected: !c.configured))
+                    }
+                }
+                Divider()
+            }
+            Line(title: "Otro agente compatible con MCP", sub: "Cualquier cliente que admita servidores locales puede usar el driver.") {
+                Button("Copiar configuración") { model.copy(Clients.generic, "Configuración copiada. Pégala en los ajustes de MCP del cliente.") }.buttonStyle(Pill())
+                Button("Copiar instrucciones") { model.copy(Clients.instructions, "Instrucciones copiadas. Pégalas en una conversación del agente.") }.buttonStyle(Pill())
+            }
+        }
+        Caption(text: "Mensajes entre agentes")
+        Text("Aun con la ruta encendida, apruebas cada mensaje. Solo estos cinco pueden recibirlos.").font(.system(size: 11)).foregroundStyle(.secondary)
         Card {
             ForEach(Array(Agents.family.enumerated()), id: \.element.id) { i, from in
                 if i > 0 { Divider() }
@@ -429,6 +492,12 @@ struct SettingsView: View {
             }
         }
         HStack { Button("Activar todas") { model.allRoutes(true) }.buttonStyle(Pill()); Button("Desactivar todas") { model.allRoutes(false) }.buttonStyle(Pill()); Spacer(); Text("\(model.routes.count) activas").font(.system(size: 12)).foregroundStyle(.secondary) }
+    }
+
+    private func clientStatus(_ c: ClientState) -> String {
+        if case .unsupported(let why) = c.app.setup { return why }
+        let state = c.connected ? "conectado ahora" : c.configured ? "configurado, sin conexión ahora" : "sin configurar"
+        return c.app.note.isEmpty ? state : "\(state) · \(c.app.note)"
     }
 
     @ViewBuilder private var permissions: some View {

@@ -10,10 +10,10 @@ struct LogEntry: Identifiable {
 enum History {
     static let actions: [String: String] = [
         "status": "Estado", "list_apps": "Lista de apps", "open_app": "Abrir app", "app_tree": "Leer app", "app_read": "Leer texto", "app_screenshot": "Capturar",
-        "app_click": "Clic", "app_type": "Escribir", "app_key": "Tecla", "browser_open": "Abrir en navegador del driver", "browser_snapshot": "Leer página",
+        "app_click": "Clic", "app_scroll": "Desplazar", "browser_scroll": "Desplazar página", "browser_read": "Leer página completa", "app_type": "Escribir", "app_key": "Tecla", "browser_open": "Abrir en navegador del driver", "browser_snapshot": "Leer página",
         "browser_click": "Clic en página", "browser_type": "Escribir en página", "user_browsers": "Lista de ventanas", "user_browser_open": "Abrir en tu navegador",
         "user_browser_find": "Buscar pestaña", "agent_check": "Revisar agente", "agent_send": "Mensaje a agente", "work": "Aviso de tarea",
-        "permiso": "Permiso", "perfil": "Perfil de ventana", "ajuste": "Ajuste", "ruta": "Ruta de envío", "acceso": "Acceso", "etiqueta": "Etiqueta", "agente": "Agente", "tarea": "Tarea"]
+        "permiso": "Permiso", "cliente": "Cliente", "tarea-larga": "Tarea larga", "perfil": "Perfil de ventana", "ajuste": "Ajuste", "ruta": "Ruta de envío", "acceso": "Acceso", "etiqueta": "Etiqueta", "agente": "Agente", "tarea": "Tarea"]
     static func parse(_ text: String) -> [LogEntry] {
         let iso = ISO8601DateFormatter()
         return text.split(separator: "\n").enumerated().compactMap { i, line in

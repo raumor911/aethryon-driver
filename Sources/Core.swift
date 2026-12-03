@@ -2,7 +2,7 @@ import Foundation
 import AppKit
 
 let appName = "Aethryon Driver"
-let appVersion = "0.90.0"
+let appVersion = "0.93.0"
 let supportDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/AethryonDriver")
 let socketPath = supportDir.appendingPathComponent("driver.sock").path
 let auditURL = supportDir.appendingPathComponent("audit.log")

@@ -171,6 +171,36 @@ final class Browser {
         """
         return try evaluate(js) as? String ?? "Página vacía."
     }
+    /// Texto completo de la página, por tramos.
+    func fullText() throws -> String { try evaluate("document.body ? document.body.innerText : ''") as? String ?? "" }
+    /// Desplaza la página (o su zona desplazable principal). 'direction' viene de una lista cerrada.
+    func scroll(_ direction: String, ref: String?) throws -> String {
+        if let r = ref {
+            let q = try safeRef(r)
+            guard (try evaluate("(() => { const e = \(q); if (!e) return false; e.scrollIntoView({block:'center', behavior:'instant'}); return true })()") as? Bool) == true else { throw ToolError("Referencia vencida. Pide browser_snapshot.") }
+        }
+        guard ["down", "up", "top", "bottom", ""].contains(direction) else { throw ToolError("'direction' debe ser down, up, top o bottom.") }
+        let js = """
+        (() => {
+          const root = document.scrollingElement || document.documentElement;
+          let s = root;
+          if (!(root.scrollHeight > root.clientHeight + 5)) {
+            let best = null;
+            for (const e of document.querySelectorAll('*')) { if (e.scrollHeight > e.clientHeight + 5 && /(auto|scroll)/.test(getComputedStyle(e).overflowY) && (!best || e.clientHeight * e.clientWidth > best.clientHeight * best.clientWidth)) best = e; }
+            if (best) s = best;
+          }
+          const d = '\(direction)', h = s.clientHeight;
+          if (d === 'down') s.scrollTop += h * 0.85; if (d === 'up') s.scrollTop -= h * 0.85; if (d === 'top') s.scrollTop = 0; if (d === 'bottom') s.scrollTop = s.scrollHeight;
+          return [Math.round(s.scrollTop), Math.round(s.scrollHeight), Math.round(h)];
+        })()
+        """
+        guard let v = try evaluate(js) as? [NSNumber], v.count == 3 else { return "Desplazamiento enviado." }
+        usleep(500_000)   // el contenido que carga al desplazar
+        let end = v[0].intValue + v[2].intValue >= v[1].intValue - 2
+        return "Posición \(v[0]) de \(v[1]) px (ventana \(v[2]))\(end ? " · final de la página" : "")."
+    }
+    /// Solo para la autoprueba.
+    func lengthen() throws { _ = try evaluate("document.body.style.minHeight = '6000px'") }
     private func safeRef(_ ref: String) throws -> String {
         guard ref.range(of: "^b[0-9]{1,4}$", options: .regularExpression) != nil else { throw ToolError("Referencia inválida.") }
         return "document.querySelector('[data-aeth=\(ref)]')"
