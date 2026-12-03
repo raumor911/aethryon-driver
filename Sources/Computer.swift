@@ -101,19 +101,27 @@ final class Computer {
         throw ToolError("No pude identificar un sitio web permitido en la ventana activa del navegador; no hago nada. Para ir a una dirección usa user_browser_open.")
     }
 
+    private func isBrowser(_ a: NSRunningApplication) -> Bool { browserApps[a.bundleIdentifier ?? ""] != nil }
+    /// Una vista web incrustada de un sitio no permitido no se recorre.
+    private func hiddenWeb(_ e: AXUIElement) -> Bool {
+        guard (attr(e, kAXRoleAttribute) as? String) == "AXWebArea", let u = attr(e, "AXURL") as? URL, u.scheme != "about" else { return false }
+        return (try? Browser.checkURL(u.absoluteString)) == nil
+    }
+
     func tree(_ a: NSRunningApplication) throws -> String {
         try needAX()
         let root = AXUIElementCreateApplication(a.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 3)
         var out: [String] = []
         refs.removeAll(); refOwner.removeAll()
+        let web = isBrowser(a), cap = web ? 2000 : 600, deepest = web ? 60 : 30
         func walk(_ e: AXUIElement, _ depth: Int) {
-            if out.count >= 400 || depth > 25 { return }
+            if out.count >= cap || depth > deepest || (web && hiddenWeb(e)) { return }
             let role = attr(e, kAXRoleAttribute) as? String ?? "?"
             let title = (attr(e, kAXTitleAttribute) as? String) ?? (attr(e, kAXDescriptionAttribute) as? String) ?? ""
             var value = ""
             if isSecure(e) { value = "(campo seguro, oculto)" }
-            else if let v = attr(e, kAXValueAttribute) as? String { value = String(v.prefix(120)) }
+            else if let v = attr(e, kAXValueAttribute) as? String { value = clip(v) }
             else if let v = attr(e, kAXValueAttribute) as? NSNumber { value = v.stringValue }
             let keep = !title.isEmpty || !value.isEmpty || ["AXButton", "AXTextField", "AXTextArea", "AXCheckBox", "AXPopUpButton", "AXMenuItem", "AXWindow"].contains(role)
             if keep {
@@ -122,36 +130,98 @@ final class Computer {
             }
             for c in (attr(e, kAXChildrenAttribute) as? [AXUIElement]) ?? [] { walk(c, depth + 1) }
         }
-        for w in (attr(root, kAXWindowsAttribute) as? [AXUIElement]) ?? [] { walk(w, 0) }
+        // En un navegador solo se recorre la ventana que pasó la revisión de sitio y perfil, no las demás.
+        let windows = web ? [focusedWindow(a)].compactMap { $0 } : (attr(root, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+        for w in windows { walk(w, 0) }
         if out.isEmpty { return "Sin ventanas accesibles." }
-        return out.joined(separator: "\n") + (out.count >= 400 ? "\n(árbol truncado a 400 elementos)" : "")
+        return out.joined(separator: "\n") + (out.count >= cap ? "\n(árbol truncado a \(cap) elementos)" : "")
+    }
+    private func clip(_ v: String) -> String {
+        v.count <= 120 ? v : String(v.prefix(120)) + "…(+\(v.count - 120) car.; usa app_read)"
+    }
+    /// Texto íntegro de un elemento; si no tiene valor propio, el de sus descendientes.
+    func read(_ a: NSRunningApplication, ref: String, offset: Int, max limit: Int) throws -> String {
+        try needAX()
+        let e = try element(ref, a)
+        if isSecure(e) { throw ToolError("Es un campo seguro; no se lee.") }
+        var text = (attr(e, kAXValueAttribute) as? String) ?? ""
+        var partial = false
+        if text.isEmpty {
+            var parts: [String] = [], seen = 0
+            func walk(_ x: AXUIElement, _ depth: Int) {
+                if seen >= 6000 || depth > 60 { partial = true; return }
+                if isSecure(x) || hiddenWeb(x) { return }
+                seen += 1
+                let role = attr(x, kAXRoleAttribute) as? String ?? ""
+                if let v = attr(x, kAXValueAttribute) as? String, !v.isEmpty { parts.append(v); if role == "AXTextArea" || role == "AXTextField" { return } }
+                else if role == "AXLink" || role == "AXButton", let t = attr(x, kAXTitleAttribute) as? String, !t.isEmpty { parts.append(t) }
+                for c in (attr(x, kAXChildrenAttribute) as? [AXUIElement]) ?? [] { walk(c, depth + 1) }
+            }
+            walk(e, 0); text = parts.joined(separator: "\n")
+        }
+        return Computer.page(text, offset: offset, max: limit) + (partial ? "\n(el elemento es muy grande: lectura incompleta; lee un elemento más interno)" : "")
+    }
+    static func page(_ text: String, offset: Int, max limit: Int) -> String {
+        if text.isEmpty { return "(sin texto)" }
+        let from = Swift.max(0, Swift.min(offset, text.count)), size = Swift.max(200, Swift.min(40_000, limit))
+        let piece = String(text.dropFirst(from).prefix(size)), end = from + piece.count
+        return "Caracteres \(from)-\(end) de \(text.count)\(end < text.count ? " (sigue con offset=\(end))" : "")\n\(piece)"
+    }
+    private func window(of e: AXUIElement) -> AXUIElement? {
+        if (attr(e, kAXRoleAttribute) as? String) == "AXWindow" { return e }
+        guard let w = attr(e, kAXWindowAttribute), CFGetTypeID(w) == AXUIElementGetTypeID() else { return nil }
+        return (w as! AXUIElement)
+    }
+    private func inFocusedWindow(_ e: AXUIElement, _ a: NSRunningApplication) -> Bool {
+        guard let mine = window(of: e), let front = focusedWindow(a) else { return false }
+        return CFEqual(mine, front)
     }
     private func element(_ ref: String, _ a: NSRunningApplication) throws -> AXUIElement {
         guard let e = refs[ref], refOwner[ref] == a.processIdentifier else { throw ToolError("Referencia '\(ref)' vencida o de otra app. Vuelve a pedir app_tree.") }
+        if isBrowser(a) && !inFocusedWindow(e, a) { throw ToolError("La ventana activa cambió desde que se leyó '\(ref)'. Vuelve a pedir app_tree.") }
         return e
     }
 
-    private func mainWindow(_ pid: pid_t) throws -> (id: CGWindowID, bounds: CGRect) {
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [JSON] ?? []
-        for w in list where (w[kCGWindowOwnerPID as String] as? pid_t) == pid && (w[kCGWindowLayer as String] as? Int) == 0 {
-            if let d = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: d), r.width > 60, r.height > 60 {
+    private func frame(_ w: AXUIElement) -> CGRect? {
+        guard let p = attr(w, kAXPositionAttribute), let z = attr(w, kAXSizeAttribute) else { return nil }
+        var o = CGPoint.zero, s = CGSize.zero
+        AXValueGetValue(p as! AXValue, .cgPoint, &o); AXValueGetValue(z as! AXValue, .cgSize, &s)
+        return CGRect(origin: o, size: s)
+    }
+    /// En un navegador es exactamente la ventana activa (la revisada). En otras apps, la de adelante;
+    /// para ver (no para hacer clic) sirve también una que esté en otro escritorio.
+    private func mainWindow(_ a: NSRunningApplication, offScreen: Bool = false) throws -> (id: CGWindowID, bounds: CGRect) {
+        func list(_ option: CGWindowListOption) -> [(id: CGWindowID, bounds: CGRect)] {
+            (CGWindowListCopyWindowInfo([option, .excludeDesktopElements], kCGNullWindowID) as? [JSON] ?? []).compactMap { w in
+                guard (w[kCGWindowOwnerPID as String] as? pid_t) == a.processIdentifier, (w[kCGWindowLayer as String] as? Int) == 0,
+                      let d = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: d), r.width > 60, r.height > 60 else { return nil }
                 return (w[kCGWindowNumber as String] as! CGWindowID, r)
             }
         }
-        throw ToolError("La app no tiene una ventana visible en este escritorio.")
+        var found = list(.optionOnScreenOnly)
+        if found.isEmpty && offScreen { found = list(.optionAll).sorted { $0.bounds.width * $0.bounds.height > $1.bounds.width * $1.bounds.height } }
+        if isBrowser(a) {
+            guard let w = focusedWindow(a), let f = frame(w) else { throw ToolError("No pude ubicar la ventana activa del navegador.") }
+            let same = { (r: CGRect) in abs(r.minX - f.minX) < 3 && abs(r.minY - f.minY) < 3 && abs(r.width - f.width) < 3 && abs(r.height - f.height) < 3 }
+            if let m = found.first(where: { same($0.bounds) }) { return m }
+            if offScreen, let m = list(.optionAll).first(where: { same($0.bounds) }) { return m }
+            throw ToolError("La ventana activa del navegador no está a la vista. Usa open_app y vuelve a intentar.")
+        }
+        if let m = found.first { return m }
+        throw ToolError("La app no tiene una ventana visible en este escritorio (minimizada o cerrada). Usa open_app y vuelve a intentar.")
     }
 
     /// Imagen de la ventana principal, escalada a puntos: sus coordenadas son las que usa click.
     func screenshot(_ a: NSRunningApplication) throws -> (String, String) {
         if !CGPreflightScreenCaptureAccess() { throw ToolError("Falta el permiso de Grabación de pantalla para Aethryon Driver.") }
-        let target = try mainWindow(a.processIdentifier)
+        let target = try mainWindow(a, offScreen: true)
         // Hermes reduce toda imagen a 1568 px de lado; se entrega ya a esa medida para que las coordenadas coincidan.
         let scale = min(1.0, 1568.0 / Double(max(target.bounds.width, target.bounds.height)))
         let sem = DispatchSemaphore(value: 0)
         var image: CGImage?; var failure: Error?
         Task.detached {
             do {
-                let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+                let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
                 guard let w = content.windows.first(where: { $0.windowID == target.id }) else { throw ToolError("Ventana no disponible para captura.") }
                 let cfg = SCStreamConfiguration()
                 cfg.width = Int(target.bounds.width * scale); cfg.height = Int(target.bounds.height * scale); cfg.showsCursor = false
@@ -171,8 +241,14 @@ final class Computer {
         _ = onMain { a.activate(options: []) }
         let ax = AXUIElementCreateApplication(a.processIdentifier)
         AXUIElementSetAttributeValue(ax, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-        for _ in 0..<20 {
+        for attempt in 0..<30 {
             if frontPID() == a.processIdentifier { return }
+            // macOS puede ignorar la activación pedida por una app de la barra de menús: se pide por Launch Services.
+            if attempt == 8, let u = a.bundleURL, browserApps[a.bundleIdentifier ?? ""] == nil {
+                let c = NSWorkspace.OpenConfiguration(); c.activates = true
+                NSWorkspace.shared.openApplication(at: u, configuration: c, completionHandler: nil)
+            }
+            if attempt == 8, let w = focusedWindow(a) { AXUIElementPerformAction(w, kAXRaiseAction as CFString) }
             usleep(100_000)
         }
         throw ToolError("No pude traer la app al frente; no envié nada.")
@@ -181,11 +257,11 @@ final class Computer {
 
     /// El clic solo sale si el elemento que realmente está bajo ese punto es de la app autorizada.
     /// Se pregunta a Accesibilidad y no a la lista de ventanas: el Dock mantiene una ventana transparente a pantalla completa.
-    private func topOwner(at p: CGPoint) -> pid_t? {
+    private func topElement(at p: CGPoint) -> (element: AXUIElement, pid: pid_t)? {
         var e: AXUIElement?
         guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &e) == .success, let el = e else { return nil }
         var pid: pid_t = 0
-        return AXUIElementGetPid(el, &pid) == .success ? pid : nil
+        return AXUIElementGetPid(el, &pid) == .success ? (el, pid) : nil
     }
 
     func click(_ a: NSRunningApplication, ref: String?, x: Double?, y: Double?) throws -> String {
@@ -198,11 +274,12 @@ final class Computer {
         }
         guard let px = x, let py = y else { throw ToolError("Indica 'ref' o 'x' e 'y'.") }
         try bringFront(a)
-        let w = try mainWindow(a.processIdentifier)
+        let w = try mainWindow(a)
         let k = shotScale[a.processIdentifier] ?? 1
         let p = CGPoint(x: w.bounds.minX + px / k, y: w.bounds.minY + py / k)
         if !w.bounds.contains(p) { throw ToolError("El punto cae fuera de la ventana.") }
-        if topOwner(at: p) != a.processIdentifier { throw ToolError("Otra ventana cubre ese punto; no hice clic.") }
+        guard let hit = topElement(at: p), hit.pid == a.processIdentifier else { throw ToolError("Otra ventana cubre ese punto; no hice clic.") }
+        if isBrowser(a) && !inFocusedWindow(hit.element, a) { throw ToolError("Otra ventana del navegador cubre ese punto; no hice clic.") }
         try Policy.shared.checkPaused()
         let src = CGEventSource(stateID: .hidSystemState)
         for t in [CGEventType.leftMouseDown, .leftMouseUp] { CGEvent(mouseEventSource: src, mouseType: t, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap); usleep(40_000) }
@@ -221,6 +298,10 @@ final class Computer {
         for ch in text {
             try Policy.shared.checkPaused()
             if frontPID() != a.processIdentifier { throw ToolError("La app dejó de estar al frente; detuve la escritura a medias.") }
+            if ch.isNewline {   // mayús+retorno: salto de línea sin disparar el envío del formulario o del chat
+                for down in [true, false] { let ev = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: down); ev?.flags = .maskShift; ev?.postToPid(a.processIdentifier) }
+                usleep(20_000); continue
+            }
             let u = Array(String(ch).utf16)
             for down in [true, false] {
                 let ev = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)

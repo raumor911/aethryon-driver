@@ -53,6 +53,13 @@ func selftest(_ url: String) -> Int32 {
         let demo = [UserBrowsers.Profile(id: "chrome/Default", name: "Ana", email: "ana@ejemplo.test", matches: ["Ana", "ana@ejemplo.test"]), UserBrowsers.Profile(id: "chrome/Profile 1", name: "Trabajo", email: "t@ejemplo.test", matches: ["Trabajo", "t@ejemplo.test"])]
         check("perfil por título de ventana", UserBrowsers.match(title: "Ana en la web - Google Chrome - Trabajo", appName: "Google Chrome", demo)?.id == "chrome/Profile 1")
         check("perfil desconocido si no coincide", UserBrowsers.match(title: "Página - Google Chrome", appName: "Google Chrome", demo) == nil)
+        func pr(_ id: String, _ n: String, _ g: String) -> UserBrowsers.Profile { .init(id: id, name: n, email: "", matches: [n, g].filter { $0.count > 1 }, given: g) }
+        let two = [pr("a", "Ana Luz", "Ana Luz"), pr("b", "empresa.test", "Ana Luz"), pr("c", "empresa.test", "")]
+        func ids(_ t: String) -> [String] { switch UserBrowsers.resolve(title: t, appName: "Google Chrome", two) { case .one(let p): return [p.id]; case .several(let l): return l.map(\.id); case .unknown: return [] } }
+        check("nombre repetido: posibles ambos, preferido el exacto", ids("x - Google Chrome - Ana Luz") == ["a", "b"] && UserBrowsers.match(title: "x - Google Chrome - Ana Luz", appName: "Google Chrome", two)?.id == "a")
+        check("rótulo compuesto identifica uno", ids("x - Google Chrome – Ana Luz (empresa.test)") == ["b"])
+        check("sin etiqueta conocida", ids("x - Google Chrome - Otro") == [])
+        check("lectura por tramos", Computer.page(String(repeating: "a", count: 500), offset: 0, max: 200).contains("offset=200") && Computer.page("hola", offset: 0, max: 200).hasSuffix("hola"))
         check("distingue copias automatizadas", UserBrowsers.isAutomation(["x", "--headless=new"]) && !UserBrowsers.isAutomation(["x", "--restart"]))
         check("reconoce quién envía", Agents.sender("codex-mcp-client") == "gpt" && Agents.sender("hermes-agent") == "hermes" && Agents.sender("otro") == nil)
         check("VS Code es su propia familia en las rutas", Agents.familyOf("vscode-codex") == "vscode" && Agents.familyOf("vscode-claude") == "vscode" && Agents.sender("Visual Studio Code") == "vscode")

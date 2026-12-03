@@ -108,13 +108,14 @@ final class Policy {
             a.alertStyle = .warning
             if let i = Bundle.main.url(forResource: "AppIcon", withExtension: "icns").flatMap({ NSImage(contentsOf: $0) }) { a.icon = i }
             a.messageText = "\(client) quiere \(access.rawValue): \(label)"
-            a.informativeText = "Sesión: caduca tras 15 minutos sin uso o 60 en total. Siempre: este agente no volverá a preguntar, tampoco cuando no estés frente al Mac; se revoca en el menú Æ. Si no respondes en 60 segundos, se niega."
+            a.informativeText = "Sesión: caduca tras 15 minutos sin uso o 60 en total. Siempre: este agente no volverá a preguntar, tampoco cuando no estés frente al Mac; se revoca en el menú Æ. Si no respondes en 90 segundos, se niega."
             a.addButton(withTitle: "Negar")                  // botón por defecto
             a.addButton(withTitle: "Permitir esta sesión").keyEquivalent = ""
             a.addButton(withTitle: "Permitir una vez").keyEquivalent = ""
             a.addButton(withTitle: "Permitir siempre").keyEquivalent = ""
             NSApp.activate(ignoringOtherApps: true)
-            let timer = Timer(timeInterval: 60, repeats: false) { _ in NSApp.abortModal() }
+            NSSound(named: "Glass")?.play(); NSApp.requestUserAttention(.criticalRequest)
+            let timer = Timer(timeInterval: 90, repeats: false) { _ in NSApp.abortModal() }
             RunLoop.main.add(timer, forMode: .modalPanel)
             let r = a.runModal()
             timer.invalidate()
@@ -127,9 +128,12 @@ final class Policy {
         case .alertThirdButtonReturn: break
         case NSApplication.ModalResponse(rawValue: NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 1):
             lock.lock(); always.insert(Policy.alwaysKey(client, access, target)); saveAlways(); lock.unlock()
+        case .abort:
+            audit(session, "permiso", target, "sin respuesta")
+            throw ToolError("Nadie respondió el diálogo de permiso (90 s) para \(access.rawValue) \(label); puede que el usuario no lo viera. Avísale y reintenta una sola vez cuando confirme que está frente al Mac.")
         default:
             audit(session, "permiso", target, "negado")
-            throw ToolError("El usuario negó (o no respondió) el permiso para \(access.rawValue) \(label). No reintentes ni busques otra vía.")
+            throw ToolError("El usuario negó el permiso para \(access.rawValue) \(label). No reintentes ni busques otra vía.")
         }
         audit(session, "permiso", target, "concedido:\(access.rawValue)")
     }

@@ -13,7 +13,14 @@ Comando MCP (stdio): `~/.local/bin/aethryon-driver mcp`.
 ## Estado
 Experimental. Probado a mano en un solo equipo; varias funciones del menú y de navegadores no tienen prueba de uso real. Las barreras reducen riesgos, no los eliminan: úsalo bajo tu responsabilidad. Sin licencia publicada: todos los derechos reservados.
 
-## Detalle (versión 0.81.0)
+## Cambios 0.82.0
+- Perfiles de Chromium: se resuelve el rótulo exacto de la ventana aunque dos perfiles compartan nombre; si alguno de los posibles está bloqueado, no se actúa.
+- Navegadores: árbol, captura, clic y referencias se limitan a la ventana activa revisada.
+- `app_read`: texto completo por tramos; `app_tree` marca lo recortado.
+- Diálogo de permiso: 90 s, con sonido; «sin respuesta» se distingue de «negado».
+- Traer apps al frente con respaldo; captura de ventanas fuera del escritorio actual; salto de línea como mayús+retorno.
+
+## Detalle (versión 0.82.0)
 
 - Compilar e instalar: `./build.sh install`
 - Prueba del navegador (servir una página sintética en 127.0.0.1): `aethryon-driver selftest http://127.0.0.1:PUERTO/`

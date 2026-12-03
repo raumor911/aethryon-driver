@@ -22,7 +22,13 @@ enum UserBrowsers {
             instance(b).flatMap { $0.processIdentifier == pid ? nil : (b, browserApps[b]!.name) }
         }
     }
-    struct Profile { let id: String; let name: String; let email: String; let matches: [String] }
+    struct Profile {
+        let id: String; let name: String; let email: String; let matches: [String]
+        var given = ""
+        /// Cómo rotula Chromium la ventana: el nombre local, o "Nombre de Google (nombre local)" si difieren.
+        var title: String { given.isEmpty || given.lowercased() == name.lowercased() ? name : "\(given) (\(name))" }
+    }
+    enum Resolution { case one(Profile), several([Profile]), unknown }
     /// Perfiles de un navegador basado en Chromium, con el correo de la sesión. Se usa en el menú y no se entrega a los agentes.
     static func profiles(_ bundle: String) -> [Profile] {
         guard let dir = browserApps[bundle]?.data else { return [] }
@@ -33,22 +39,49 @@ enum UserBrowsers {
             guard let i = cache[k] as? JSON else { return nil }
             let s = { (x: String) in (i[x] as? String ?? "") }
             let m = [s("name"), s("user_name"), s("gaia_name"), s("gaia_given_name")].filter { $0.count > 1 }
-            return Profile(id: "\(browserApps[bundle]!.key)/\(k)", name: s("name").isEmpty ? k : s("name"), email: s("user_name"), matches: m)
+            return Profile(id: "\(browserApps[bundle]!.key)/\(k)", name: s("name").isEmpty ? k : s("name"), email: s("user_name"), matches: m, given: s("gaia_given_name"))
         }
     }
-    /// Chromium añade el nombre del perfil al final del título de la ventana. Gana la coincidencia más larga; un empate es desconocido.
-    static func match(title: String, appName: String, _ list: [Profile]) -> Profile? {
-        if list.count == 1 { return list[0] }
-        guard let r = title.range(of: appName, options: .backwards) else { return nil }
-        let tail = String(title[r.upperBound...]).lowercased()
-        let scored = list.compactMap { p in p.matches.filter { tail.contains($0.lowercased()) }.map(\.count).max().map { (p, $0) } }.sorted { $0.1 > $1.1 }
-        guard let first = scored.first, scored.count == 1 || scored[1].1 < first.1 else { return nil }
-        return first.0
+    /// Identifica el perfil por la etiqueta que Chromium añade al título. Si más de uno podría ser, se devuelven todos:
+    /// quien decide el acceso los trata a todos como posibles (basta uno bloqueado para detenerse).
+    static func resolve(title: String, appName: String, _ list: [Profile]) -> Resolution {
+        if list.count == 1 { return .one(list[0]) }
+        guard title.range(of: appName, options: .backwards) != nil else { return .unknown }
+        let tag = label(title: title, appName: appName).lowercased()
+        let exact = list.filter { $0.title.lowercased() == tag }
+        let possible = list.filter { p in p.title.lowercased() == tag || p.matches.contains { $0.lowercased() == tag } }
+        if exact.count == 1 { return possible.count == 1 ? .one(exact[0]) : .several([exact[0]] + possible.filter { $0.id != exact[0].id }) }
+        if !possible.isEmpty { return possible.count == 1 ? .one(possible[0]) : .several(possible) }
+        let scored = list.compactMap { p in p.matches.filter { tag.contains($0.lowercased()) }.map(\.count).max().map { (p, $0) } }
+        guard let top = scored.map(\.1).max() else { return .unknown }
+        let best = scored.filter { $0.1 == top }.map(\.0)
+        return best.count == 1 ? .one(best[0]) : .several(best)
     }
+    /// El primero es el rótulo que coincide con exactitud; sirve para nombrar el permiso.
+    static func match(title: String, appName: String, _ list: [Profile]) -> Profile? {
+        switch resolve(title: title, appName: appName, list) {
+        case .one(let p): return p
+        case .several(let l): return l[0].title.lowercased() == label(title: title, appName: appName).lowercased() && l.filter { $0.title.lowercased() == l[0].title.lowercased() }.count == 1 ? l[0] : nil
+        case .unknown: return nil
+        }
+    }
+    /// Solo la parte que el navegador añade tras su nombre (la etiqueta del perfil). Nunca el título de la página.
+    static func label(title: String, appName: String) -> String {
+        guard let r = title.range(of: appName, options: .backwards) else { return "(el título no trae el nombre del navegador)" }
+        let tail = String(title[r.upperBound...]).trimmingCharacters(in: CharacterSet(charactersIn: " -–—·:"))
+        return tail.isEmpty ? "(sin etiqueta de perfil)" : String(tail.prefix(80))
+    }
+    private static var noted: Set<String> = []
     static func openProfiles(_ a: NSRunningApplication) -> [String: Int] {
         let b = a.bundleIdentifier ?? "", list = profiles(b)
         var n: [String: Int] = [:]
-        for t in Computer.shared.windowTitles(a) where !t.isEmpty { n[match(title: t, appName: browserApps[b]?.name ?? "", list)?.id ?? "?", default: 0] += 1 }
+        let name = browserApps[b]?.name ?? ""
+        for t in Computer.shared.windowTitles(a) where !t.isEmpty {
+            let id = match(title: t, appName: name, list)?.id
+            let tag = label(title: t, appName: name)
+            if id == nil && !list.isEmpty && onMain({ noted.insert(tag).inserted }) { audit("diagnostico", "perfil", "etiqueta: \(tag)", "sin identificar") }
+            n[id ?? "?", default: 0] += 1
+        }
         return n
     }
     /// Dominios de las pestañas abiertas, preguntando al proceso exacto. Pide Automatización de macOS la primera vez.
