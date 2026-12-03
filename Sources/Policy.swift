@@ -91,48 +91,45 @@ final class Policy {
     func remove(always key: String) { lock.lock(); always.remove(key); saveAlways(); lock.unlock(); audit("menu", "permiso", key, "revocado") }
     func removeAllAlways() { lock.lock(); always.removeAll(); saveAlways(); lock.unlock(); audit("menu", "permiso", "todos", "revocado") }
 
+    /// Agentes detenidos desde el panel (por aplicación, para que reconectar no baste). Se olvida al reiniciar el driver.
+    private var stopped: Set<String> = []
+    var stoppedAgents: [String] { lock.lock(); defer { lock.unlock() }; return stopped.sorted() }
+    func isStopped(_ agent: String) -> Bool { lock.lock(); defer { lock.unlock() }; return stopped.contains(agent) }
+    func stop(agent: String, _ on: Bool) {
+        lock.lock(); if on { stopped.insert(agent) } else { stopped.remove(agent) }; lock.unlock()
+        if on { for s in Activity.shared.snapshot().tasks.map(\.session) where SessionApps.name(s) == agent { Activity.shared.end(session: s) } }
+        audit("menu", "agente", agent, on ? "detenido" : "reactivado")
+    }
     func revokeAll() { grants.removeAll() }
     func endSession(_ s: String) { grants[s] = nil }
 
     func checkPaused() throws { if paused { throw ToolError("El usuario pausó Aethryon Driver. No reintentes.") } }
 
-    func require(_ session: String, client: String, _ access: Access, target: String, label: String) throws {
+    func require(_ session: String, client: String, _ access: Access, target: String, label: String, card: (main: String, detail: String, color: NSColor?)? = nil) throws {
         try checkPaused()
         let key = "\(access.rawValue)|\(target)"
         if isAlways(client, access, target) { return }
         if granted(session, key) { return }
         // Conceder control incluye ver.
         if access == .read, granted(session, "\(Access.act.rawValue)|\(target)") { return }
-        let answer: NSApplication.ModalResponse = onMain {
-            let a = NSAlert()
-            a.alertStyle = .warning
-            if let i = Bundle.main.url(forResource: "AppIcon", withExtension: "icns").flatMap({ NSImage(contentsOf: $0) }) { a.icon = i }
-            a.messageText = "\(client) quiere \(access.rawValue): \(label)"
-            a.informativeText = "Sesión: caduca tras 15 minutos sin uso o 60 en total. Siempre: este agente no volverá a preguntar, tampoco cuando no estés frente al Mac; se revoca en el menú Æ. Si no respondes en 90 segundos, se niega."
-            a.addButton(withTitle: "Negar")                  // botón por defecto
-            a.addButton(withTitle: "Permitir esta sesión").keyEquivalent = ""
-            a.addButton(withTitle: "Permitir una vez").keyEquivalent = ""
-            a.addButton(withTitle: "Permitir siempre").keyEquivalent = ""
-            NSApp.activate(ignoringOtherApps: true)
-            Notices.shared.waiting(client); defer { Notices.shared.answered() }
+        let who = friendlyAgent(SessionApps.name(session) == "sin identificar" ? client : SessionApps.name(session))
+        let question = card.map { Question(client: who, access: access, main: $0.main, detail: $0.detail, color: $0.color) } ?? Question(client: who, access: access, main: label, detail: "")
+        let answer: Answer = onMain {
+            Notices.shared.waiting("\(who) quiere \(access == .act ? "controlar" : "ver") \(question.main)")
             NSSound(named: "Glass")?.play(); NSApp.requestUserAttention(.criticalRequest)
-            let timer = Timer(timeInterval: 90, repeats: false) { _ in NSApp.abortModal() }
-            RunLoop.main.add(timer, forMode: .modalPanel)
-            let r = a.runModal()
-            timer.invalidate()
-            a.window.orderOut(nil)
-            return r
+            let a = Ask.run(question)
+            Notices.shared.answered(timedOut: a == .timeout)
+            return a
         }
         try checkPaused()
         switch answer {
-        case .alertSecondButtonReturn: grants[session, default: [:]][key] = Grant(created: Date(), used: Date())
-        case .alertThirdButtonReturn: break
-        case NSApplication.ModalResponse(rawValue: NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 1):
-            lock.lock(); always.insert(Policy.alwaysKey(client, access, target)); saveAlways(); lock.unlock()
-        case .abort:
+        case .session: grants[session, default: [:]][key] = Grant(created: Date(), used: Date())
+        case .once: break
+        case .always: lock.lock(); always.insert(Policy.alwaysKey(client, access, target)); saveAlways(); lock.unlock()
+        case .timeout:
             audit(session, "permiso", target, "sin respuesta")
             throw ToolError("Nadie respondió el diálogo de permiso (90 s) para \(access.rawValue) \(label); puede que el usuario no lo viera. Avísale y reintenta una sola vez cuando confirme que está frente al Mac.")
-        default:
+        case .deny:
             audit(session, "permiso", target, "negado")
             throw ToolError("El usuario negó el permiso para \(access.rawValue) \(label). No reintentes ni busques otra vía.")
         }

@@ -35,15 +35,25 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate {
         let c = UNUserNotificationCenter.current(); c.delegate = self
         c.requestAuthorization(options: [.alert, .sound]) { ok, e in self.state = ok ? "permitidas" : "no permitidas\(e.map { " (\($0.localizedDescription))" } ?? "")" }
     }
-    func waiting(_ client: String) {
-        pending = true; onChange?()
-        guard active else { return }
-        let n = UNMutableNotificationContent(); n.title = "Aethryon espera tu permiso"; n.body = "\(client) está detenido hasta que respondas el diálogo."; n.sound = .default
+    var enabled: Bool {
+        get { UserDefaults.standard.object(forKey: "avisos") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "avisos"); audit("menu", "ajuste", "avisos", newValue ? "activados" : "desactivados") }
+    }
+    private var asking = ""
+    /// El aviso propio se queda mientras la solicitud espera. La notificación de macOS va sin banner, solo al Centro de notificaciones.
+    func waiting(_ what: String) {
+        pending = true; asking = what; onChange?()
+        guard active, enabled else { return }
+        Toast.shared.show(title: "Aethryon espera tu permiso", detail: what, seconds: nil, action: ("Ver solicitud", { NSApp.activate(ignoringOtherApps: true); NSApp.modalWindow?.makeKeyAndOrderFront(nil) }))
+        let n = UNMutableNotificationContent(); n.title = "Aethryon espera tu permiso"; n.body = what; n.interruptionLevel = .passive
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "permiso", content: n, trigger: nil))
     }
-    func answered() {
+    /// Si respondiste, el aviso se va. Si venció sin respuesta, queda explicado al menos 15 segundos.
+    func answered(timedOut: Bool) {
         pending = false; onChange?()
-        if active { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["permiso"]) }
+        guard active else { return }
+        if timedOut && enabled { Toast.shared.show(title: "Solicitud sin respuesta", detail: "Se negó: \(asking)", seconds: Toast.minimum) }
+        else { Toast.shared.close(); UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["permiso"]) }
     }
     func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification, withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) { done([.banner, .sound]) }
     func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) { onMain { NSApp.activate(ignoringOtherApps: true) }; done() }

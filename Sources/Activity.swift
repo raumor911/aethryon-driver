@@ -30,7 +30,9 @@ final class Activity {
         lock.lock(); let gone = tasks.values.filter { $0.session == session && (id == nil || $0.id == id) }.map(\.id); gone.forEach { tasks[$0] = nil }; lock.unlock(); changed(); return gone.count
     }
     func clearTasks() { lock.lock(); tasks.removeAll(); lock.unlock(); changed() }
-    func touch(session: String, now: Date = Date()) { lock.lock(); for (k, v) in tasks where v.session == session { tasks[k]?.seen = now }; lock.unlock() }
+    private var calls: [String: Date] = [:]
+    func touch(session: String, now: Date = Date()) { lock.lock(); calls[session] = now; for (k, v) in tasks where v.session == session { tasks[k]?.seen = now }; lock.unlock() }
+    func recentCalls(within: TimeInterval) -> [(session: String, at: Date)] { lock.lock(); defer { lock.unlock() }; calls = calls.filter { Date().timeIntervalSince($0.value) <= within }; return calls.map { ($0.key, $0.value) } }
     func session(_ delta: Int) { lock.lock(); sessions += delta; lock.unlock(); changed() }
     func queued() { lock.lock(); waiting += 1; lock.unlock(); changed() }
     func start(_ client: String, _ tool: String) -> Int { lock.lock(); waiting = max(0, waiting - 1); next += 1; let n = next; running[n] = (client, tool, Date()); lock.unlock(); changed(); return n }
@@ -80,49 +82,6 @@ enum Usage {
     }
 }
 
-/// Panel en vivo dentro del menú.
-final class ActivityView: NSView {
-    private let labels: [NSTextField] = (0..<7).map { _ in NSTextField(labelWithString: "") }
-    private var timer: Timer?
-    private var usage = ["Midiendo CPU y RAM…", "", "", ""]
-    private var measuring = false
-    init() {
-        super.init(frame: NSRect(x: 0, y: 0, width: 400, height: 7 * 18 + 8))
-        for (i, l) in labels.enumerated() {
-            l.font = i == 0 ? .boldSystemFont(ofSize: 12) : .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
-            l.textColor = i == 0 ? .labelColor : .secondaryLabelColor; l.lineBreakMode = .byTruncatingTail
-            l.frame = NSRect(x: 16, y: bounds.height - CGFloat(i + 1) * 18 - 4, width: 374, height: 16); addSubview(l)
-        }
-        render()
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    override func viewDidMoveToWindow() {
-        timer?.invalidate(); timer = nil
-        guard window != nil else { return }        // solo mide con el menú abierto
-        measure()
-        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.render(); self?.measure() }
-        RunLoop.main.add(t, forMode: .common); timer = t
-    }
-    private func measure() {
-        if measuring { return }; measuring = true
-        let me = getpid()
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let r = Usage.report(Usage.processes(), app: me)
-            RunLoop.main.perform(inModes: [.common, .eventTracking]) { self?.usage = r; self?.measuring = false; self?.render() }
-            CFRunLoopWakeUp(CFRunLoopGetMain())
-        }
-    }
-    private func render() {
-        let s = Activity.shared.snapshot()
-        func ago(_ d: Date) -> String { let n = Int(Date().timeIntervalSince(d)); return n < 90 ? "\(n) s" : "\(n / 60) min" }
-        let task = s.tasks.first.map { "\($0.client) trabajando · \(ago($0.since)) · última solicitud hace \(ago($0.seen))\(s.tasks.count > 1 ? " · +\(s.tasks.count - 1)" : "")\($0.label.isEmpty ? "" : " · " + $0.label)" }
-        let now = s.running.first.map { "\($0.client) · \($0.tool) · \(ago($0.since))" } ?? task ?? "En reposo (ningún agente ha declarado una tarea)"
-        let text = ["Solicitudes: \(s.running.count) en curso · \(s.waiting) en espera · \(s.sessions) conexiones",
-                    "   \(now)", "   Atendidas desde que se abrió: \(s.done) (\(s.failed) con error)"] + usage
-        for (i, l) in labels.enumerated() { l.stringValue = i < text.count ? text[i] : "" }
-    }
-}
-
 /// Respiración dorada del ícono mientras hay trabajo.
 final class Glow {
     private var timer: Timer?
@@ -131,6 +90,18 @@ final class Glow {
     static let hold: TimeInterval = 30
     static func finished(idle: TimeInterval?, paused: Bool) -> Bool { paused || (idle.map { $0 > hold } ?? false) }
     private let button: () -> NSStatusBarButton?
+    static let steps = 24
+    private lazy var frames: [NSImage] = (0...Glow.steps).map { i in base.map { Glow.raster(Glow.frame($0, level: CGFloat(i) / CGFloat(Glow.steps))) } ?? NSImage() }
+    private var last = -1
+    static func raster(_ image: NSImage) -> NSImage {
+        let size = image.size, scale = 2
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width) * scale, pixelsHigh: Int(size.height) * scale, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return image }
+        rep.size = size
+        NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        image.draw(in: NSRect(origin: .zero, size: size))
+        NSGraphicsContext.restoreGraphicsState()
+        let out = NSImage(size: size); out.addRepresentation(rep); out.isTemplate = false; return out
+    }
     private let base: NSImage?
     private let restore: () -> Void
     init(base: NSImage?, button: @escaping () -> NSStatusBarButton?, restore: @escaping () -> Void) { self.base = base; self.button = button; self.restore = restore }
@@ -153,16 +124,17 @@ final class Glow {
     }
     private func start() {
         guard base != nil else { return }
-        began = Date()
-        let t = Timer(timeInterval: 1.0 / 20, repeats: true) { [weak self] _ in self?.tick() }
+        began = Date(); last = -1
+        let t = Timer(timeInterval: 1.0 / 10, repeats: true) { [weak self] _ in self?.tick() }
         RunLoop.main.add(t, forMode: .common); RunLoop.main.add(t, forMode: .modalPanel); timer = t
     }
     private func tick() {
-        guard let b = button(), let i = base else { return }
+        guard let b = button(), base != nil else { return }
         if idleSince == nil && !Activity.shared.snapshot().busy { idleSince = Date() }   // una tarea pudo caducar
         if Glow.finished(idle: idleSince.map { Date().timeIntervalSince($0) }, paused: Policy.shared.paused) { timer?.invalidate(); timer = nil; idleSince = nil; restore(); return }
         let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let level = still ? 0.7 : CGFloat((1 - cos(Date().timeIntervalSince(began) / 2.4 * 2 * .pi)) / 2)
-        b.image = Glow.frame(i, level: level)
+        let n = Int((level * CGFloat(Glow.steps)).rounded())
+        if n != last || b.image !== frames[n] { b.image = frames[n]; last = n }
     }
 }

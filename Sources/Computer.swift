@@ -162,7 +162,7 @@ final class Computer {
     }
     func profileTitle(of w: AXUIElement, _ a: NSRunningApplication, _ appName: String, _ list: [UserBrowsers.Profile]) -> String { remembered(w, a, appName, list) }
     func profileWindows(_ a: NSRunningApplication, _ appName: String, _ list: [UserBrowsers.Profile]) -> [(id: CGWindowID, title: String)] {
-        Windows.shared.all(a.processIdentifier).map { ($0.id, remembered($0.element, a, appName, list)) }
+        Windows.shared.all(a.processIdentifier).map { w in (w.id, onMain { tags["\(a.processIdentifier):\(w.id)"] } ?? remembered(w.element, a, appName, list)) }
     }
     func raise(_ a: NSRunningApplication) throws { try bringFront(a); usleep(500_000) }
     /// Sitio de la ventana activa, leído de la página. Todas las vistas web principales (página y paneles laterales)

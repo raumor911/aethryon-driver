@@ -78,3 +78,7 @@ platforms: [macos]
 - `user_browsers` muestra el nombre que el usuario puso a cada perfil entre «»; úsalo con `profile=` en las herramientas `app_*`, `user_browser_find` y `user_browser_open`.
 - Para navegar usa `user_browser_open` (acepta `subdominio.dominio.com/ruta`). Una página interna ya no detiene: se ven la barra y los botones, no su contenido; en ella solo se escribe en la barra (`app_key cmd+l`).
 - Si una acción cambia de sitio, vuelve a pedir `app_tree`.
+
+## Cambios que afectan a los agentes (0.89.0)
+- El usuario puede detener tu aplicación desde el panel: si una herramienta responde que detuvo tu acceso, no reintentes ni reconectes.
+- Las rutas de envío, perfiles y permisos se administran en Ajustes del driver.

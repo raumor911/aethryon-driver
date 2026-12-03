@@ -69,6 +69,7 @@ func statusText() -> String {
 func runTool(_ name: String, _ a: JSON, session: String, client: String) throws -> [JSON] {
     if name == "status" { return textContent(statusText()) }
     try Policy.shared.checkPaused()
+    if Policy.shared.isStopped(SessionApps.name(session)) { throw ToolError("El usuario detuvo tu acceso desde el panel de Aethryon. No reintentes ni busques otra vía; él puede reactivarte.") }
     let c = Computer.shared, b = Browser.shared
     c.session = session
     if name == "work" {
@@ -112,7 +113,9 @@ func runTool(_ name: String, _ a: JSON, session: String, client: String) throws 
             let who = prof.map { ", perfil \(Labels.name($0))\($0.email.isEmpty ? "" : " (\($0.email))")" }
                 ?? (possible.isEmpty ? "" : ", perfil por confirmar entre: " + possible.map { $0.email.isEmpty ? $0.title : $0.email }.joined(separator: " o "))
             approvedHost = h
-            try need(access, "sitio:\(info.key):\(h)\(prof.map { "#" + $0.id } ?? (possible.isEmpty ? "" : "#" + possible.map(\.id).sorted().joined(separator: "+")))", "TU \(info.name) con tus sesiones, \(h == Computer.internalHost ? "barra y botones (página interna, sin su contenido)" : "sitio \(h)")\(who)")
+            let inner = h == Computer.internalHost
+            let card = (main: inner ? "Barra y botones del navegador" : h, detail: "\(info.name) con tus sesiones\(prof.map { " · perfil \(Labels.name($0))" } ?? who.replacingOccurrences(of: ", ", with: " · "))\(inner ? " · página interna, sin su contenido" : "")", color: prof.map { Labels.color($0.id) })
+            try Policy.shared.require(session, client: client, access, target: "sitio:\(info.key):\(h)\(prof.map { "#" + $0.id } ?? (possible.isEmpty ? "" : "#" + possible.map(\.id).sorted().joined(separator: "+")))", label: "TU \(info.name) con tus sesiones, \(h == Computer.internalHost ? "barra y botones (página interna, sin su contenido)" : "sitio \(h)")\(who)", card: card)
             if let w = c.workingWindow(app) { Overlay.shared.mark(w, client: client, session: session) }
             return app
         }

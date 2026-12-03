@@ -109,20 +109,12 @@ enum Agents {
     /// Aprobación por mensaje, con el texto completo a la vista. No existe "siempre".
     private static func approve(_ t: Target, _ client: String, _ full: String) -> Bool {
         onMain {
-            let a = NSAlert(); a.alertStyle = .warning
-            a.messageText = "\(client) quiere \(t.autoSend ? "ENVIAR" : "dejar como borrador") este mensaje en \(t.name)"
-            a.informativeText = "Revisa el texto completo. Si no respondes en 60 segundos, se niega."
-            let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 420, height: 180))
-            let tv = NSTextView(frame: scroll.bounds); tv.string = full; tv.isEditable = false; tv.font = .systemFont(ofSize: 12); tv.autoresizingMask = .width
-            scroll.documentView = tv; scroll.hasVerticalScroller = true; scroll.borderType = .bezelBorder; a.accessoryView = scroll
-            a.addButton(withTitle: "Negar")
-            a.addButton(withTitle: t.autoSend ? "Enviar" : "Escribir borrador").keyEquivalent = ""
-            NSApp.activate(ignoringOtherApps: true)
-            let timer = Timer(timeInterval: 60, repeats: false) { _ in NSApp.abortModal() }
-            RunLoop.main.add(timer, forMode: .modalPanel)
-            Notices.shared.waiting(client); defer { Notices.shared.answered() }
-            let r = a.runModal(); timer.invalidate(); a.window.orderOut(nil)
-            return r == .alertSecondButtonReturn
+            let who = friendlyAgent(client)
+            Notices.shared.waiting("\(who) quiere \(t.autoSend ? "enviar" : "dejar como borrador") un mensaje en \(t.name)")
+            NSSound(named: "Glass")?.play()
+            let r = Ask.message(client: who, target: t.name, send: t.autoSend, text: full, seconds: 60)
+            Notices.shared.answered(timedOut: r.timedOut)
+            return r.approved
         }
     }
 
@@ -130,7 +122,7 @@ enum Agents {
         let t = try target(to)
         guard let from = sender(client) else { throw ToolError("No reconozco qué agente eres (\(client)); no hay ruta de envío para ti.") }
         let dest = familyOf(to.lowercased())
-        if !Policy.shared.route(from, dest) { throw ToolError("El usuario no ha habilitado el envío de \(from) a \(dest). No reintentes ni busques otra vía; él lo activa en el menú del driver.") }
+        if !Policy.shared.route(from, dest) { throw ToolError("El usuario no ha habilitado el envío de \(from) a \(dest). No reintentes ni busques otra vía; él lo activa en Ajustes > Agentes del driver.") }
         let full = try compose(from: client, message)
         sent = sent.filter { Date().timeIntervalSince($0) < 3600 }
         if sent.count >= hourlyLimit { throw ToolError("Límite de \(hourlyLimit) mensajes por hora entre agentes. Detente y avisa al usuario.") }

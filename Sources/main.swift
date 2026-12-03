@@ -1,10 +1,12 @@
 import AppKit
+import SwiftUI
 import ApplicationServices
 
 signal(SIGPIPE, SIG_IGN)
 
 /// Prueba local del motor de navegador contra una página sintética servida en 127.0.0.1.
 func selftest(_ url: String) -> Int32 {
+    auditEnabled = false
     let b = Browser.shared; b.headless = true
     b.profileDir = NSTemporaryDirectory() + "aeth-selftest-\(getpid())"
     var failures = 0
@@ -79,6 +81,17 @@ func selftest(_ url: String) -> Int32 {
         check("lo interno no detiene la página", site(["chrome://omnibox-popup.top-chrome/", "https://sub.sitio.test/exportar", "chrome-extension://abc/panel.html"]) == "sub.sitio.test" && site(["chrome://newtab/"]) == nil && site(["blob:https://sub.sitio.test/x"]) == "sub.sitio.test")
         check("sitio bloqueado sigue deteniendo", fails { _ = try Computer.site(of: [URL(string: "https://sitio.test/")!, URL(string: "https://claude.ai/x")!]) })
         check("completa direcciones sin esquema", Browser.complete("sub.dominio.test/exportar?x=1") == "https://sub.dominio.test/exportar?x=1" && Browser.complete("javascript:alert(1)") == "javascript:alert(1)" && Browser.complete("file:///etc") == "file:///etc")
+        check("nombres legibles", friendlyAgent("Hermes - hermes-agent") == "Hermes" && friendlyAgent("VS Code - codex-mcp-client") == "Codex en VS Code" && friendlyAgent("otra - mi-bot") == "mi-bot")
+        Policy.shared.stop(agent: "x - prueba", true); let was = Policy.shared.isStopped("x - prueba"); Policy.shared.stop(agent: "x - prueba", false)
+        check("detener y reactivar un agente", was && !Policy.shared.isStopped("x - prueba"))
+        let area = NSSize(width: 1000, height: 700), chip = NSSize(width: 120, height: 27)
+        check("esquinas del distintivo", Corner.bottomLeft.origin(window: area, chip: chip) == NSPoint(x: 12, y: 12) && Corner.topRight.origin(window: area, chip: chip) == NSPoint(x: 868, y: 577) && Corner.topLeft.origin(window: NSSize(width: 60, height: 50), chip: chip).y == 0)
+        check("distintivo solo en uso", Overlay.visible(.always, busy: false) && Overlay.visible(.inUse, busy: true) && !Overlay.visible(.inUse, busy: false))
+        let grant = describeGrant("hermes-agent|CONTROLAR|sitio:chrome:blog.sitio.test#chrome/Profile 3", profile: { _ in "Blog" })
+        check("permiso permanente en palabras", grant.agent == "Hermes" && grant.level == "Controlar" && grant.what == "blog.sitio.test en Google Chrome · perfil Blog" && describeGrant("x|VER|files:icloud").what == "archivos de iCloud")
+        let lines = History.parse("{\"ts\":\"2026-01-02T03:04:05Z\",\"session\":\"A\",\"tool\":\"app_tree\",\"target\":\"x\",\"outcome\":\"error: demo\",\"app\":\"Hermes - hermes-agent\"}\nbasura\n{\"ts\":\"2026-01-02T03:04:06Z\",\"session\":\"menu\",\"tool\":\"ruta\",\"target\":\"a>b\",\"outcome\":\"activada\"}")
+        check("registro legible y problemas", lines.count == 2 && lines[0].app == "Hermes" && lines[0].action == "Leer app" && lines[0].problem && lines[1].app == "Tú" && !lines[1].problem)
+        check("ningún aviso dura menos de 15 segundos", Toast.lifetime(3) == 15 && Toast.lifetime(40) == 40 && Toast.minimum >= 15)
         check("distingue copias automatizadas", UserBrowsers.isAutomation(["x", "--headless=new"]) && !UserBrowsers.isAutomation(["x", "--restart"]))
         check("reconoce quién envía", Agents.sender("codex-mcp-client") == "gpt" && Agents.sender("hermes-agent") == "hermes" && Agents.sender("otro") == nil)
         check("VS Code es su propia familia en las rutas", Agents.familyOf("vscode-codex") == "vscode" && Agents.familyOf("vscode-claude") == "vscode" && Agents.sender("Visual Studio Code") == "vscode")
@@ -97,6 +110,91 @@ func selftest(_ url: String) -> Int32 {
     return failures == 0 ? 0 : 1
 }
 
+/// Dibuja el panel y el diálogo con datos de ejemplo a PNG, para revisar el diseño sin permisos ni datos reales.
+func preview(_ dir: String) -> Int32 {
+    auditEnabled = false
+    _ = NSApplication.shared; NSApp.setActivationPolicy(.accessory)
+    if ProcessInfo.processInfo.environment["AETH_CLARO"] != nil { NSApp.appearance = NSAppearance(named: .aqua) }
+    let screen = NSScreen.screens.first!.frame, stage = NSRect(x: screen.midX - 470, y: screen.midY - 350, width: 940, height: 700)
+    let back = NSWindow(contentRect: stage, styleMask: [.borderless], backing: .buffered, defer: false)
+    back.isReleasedWhenClosed = false; back.level = .floating; back.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+    back.contentView = NSHostingView(rootView: Backdrop()); back.orderFrontRegardless()
+    func grab(_ name: String, _ f: NSRect) {
+        let r = f.insetBy(dx: -24, dy: -24).intersection(stage), top = screen.height - r.maxY
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        p.arguments = ["-x", "-R\(Int(r.minX)),\(Int(top)),\(Int(r.width)),\(Int(r.height))", dir + "/" + name]; try? p.run(); p.waitUntilExit()
+    }
+    func shot(_ w: NSWindow, _ name: String) {
+        w.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1); w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        w.setFrameOrigin(NSPoint(x: stage.midX - w.frame.width / 2, y: stage.midY - w.frame.height / 2))
+        w.makeKeyAndOrderFront(nil); w.orderFrontRegardless(); NSApp.activate(ignoringOtherApps: true)
+        RunLoop.main.run(until: Date().addingTimeInterval(1.4)); grab(name, w.frame); w.orderOut(nil)
+    }
+    let m = PanelModel(); m.scanned = true
+    m.agents = [AgentRow(id: "a", name: "Hermes en Blog", detail: "3 min · revisar entradas · última solicitud hace 12 s", working: true, stopped: false, external: false)]
+    func p(_ id: String, _ n: String, _ c: Color, _ on: Bool, _ w: Int) -> ProfileRow { ProfileRow(id: id, name: n, email: "correo@ejemplo.test", color: c, allowed: on, windows: w) }
+    m.browsers = [BrowserRow(id: "c", name: "Google Chrome", allowed: true, profiles: [p("1", "Blog", Brand.gold, true, 1), p("2", "Oficina", .blue, true, 2), p("3", "Personal", .gray, false, 0)])]
+    let anchor = back.contentView!, pop = NSPopover(), host = NSHostingController(rootView: PanelView(model: m)); host.sizingOptions = [.preferredContentSize]
+    pop.contentViewController = host; pop.animates = false
+    pop.show(relativeTo: NSRect(x: stage.width / 2, y: stage.height - 30, width: 1, height: 1), of: anchor, preferredEdge: .minY)
+    NSApp.activate(ignoringOtherApps: true); RunLoop.main.run(until: Date().addingTimeInterval(1.4))
+    if let w = host.view.window { w.makeKey(); w.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1); RunLoop.main.run(until: Date().addingTimeInterval(0.4)); grab("panel.png", w.frame) }
+    pop.performClose(nil)
+    // El diálogo se prueba como en la app: en modo modal, con datos de ejemplo; no concede nada.
+    let modalShot = Timer(timeInterval: 2.2, repeats: false) { _ in
+        if let w = NSApp.modalWindow { grab("permiso.png", w.frame) }
+        NSApp.abortModal()
+    }
+    RunLoop.main.add(modalShot, forMode: .modalPanel)
+    back.level = .floating
+    let answer = Ask.run(Question(client: "Hermes (ejemplo)", access: .act, main: "blog.ejemplo.com", detail: "Google Chrome con tus sesiones · perfil Blog", color: .systemOrange))
+    print("diálogo de ejemplo cerrado con: \(answer)")
+    Toast.shared.show(title: "Aethryon espera tu permiso", detail: "Hermes (ejemplo) quiere controlar blog.ejemplo.com", seconds: nil, action: ("Ver solicitud", {}))
+    RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+    if let t = Toast.shared.window { t.setFrameOrigin(NSPoint(x: stage.midX - t.frame.width / 2, y: stage.midY - t.frame.height / 2)); RunLoop.main.run(until: Date().addingTimeInterval(0.6)); grab("aviso.png", t.frame) }
+    Toast.shared.close(animated: false)
+    let s = SettingsModel(live: false); s.scanned = true; s.loginOn = true; s.loginText = "activado"; s.noticesState = "permitidas"
+    s.browsers = [BrowserRow(id: "c", name: "Google Chrome", allowed: true, profiles: [
+        ProfileRow(id: "1", name: "Blog", email: "correo@ejemplo.test", color: Brand.gold, allowed: true, windows: 1, base: "Perfil 1", custom: "Blog", colorKey: "dorado"),
+        ProfileRow(id: "2", name: "Perfil 2", email: "otro@ejemplo.test", color: .blue, allowed: false, windows: 0, base: "Perfil 2", custom: "", colorKey: "azul")])]
+    s.sites = ["c": [SiteRow(host: "blog.ejemplo.com", tabs: 2, allowed: true)]]
+    s.routes = ["hermes>claude", "claude>gpt"]
+    s.grants = [describeGrant("hermes-agent|CONTROLAR|sitio:chrome:blog.ejemplo.com#chrome/x", profile: { _ in "Blog" }), describeGrant("codex-mcp-client|VER|files:icloud")]
+    s.counters = "0 en curso · 0 en espera · 2 conexiones · 14 atendidas (1 con error)"; s.usage = ["Total: CPU 0.4 % · RAM 96 MB (0.6 % del equipo)", "   Driver: CPU 0.4 % · RAM 72 MB"]
+    s.report = "Aethryon Driver (datos de ejemplo)\nAccesibilidad: concedido"
+    func le(_ i: Int, _ app: String, _ action: String, _ target: String, _ outcome: String) -> LogEntry { LogEntry(id: i, date: Date(timeIntervalSince1970: 1_800_000_000 - Double(i * 40)), app: app, action: action, target: target, outcome: outcome) }
+    s.history = [le(0, "Hermes", "Leer app", "com.google.Chrome", "ok"), le(1, "Hermes", "Escribir", "com.google.Chrome", "error: La ventana elegida ya no existe (ejemplo)."), le(2, "Tú", "Ruta de envío", "hermes>claude", "activada")]
+    s.logs = [LogItem(id: URL(fileURLWithPath: "/tmp/ejemplo.log"), name: "Hermes - ejemplo", when: "02/12 23:00")]
+    for (i, t) in SettingsModel.tabs.enumerated() {
+        s.tab = t.name
+        shot(SettingsController.window(SettingsView(model: s)), "ajustes-\(i + 1).png")
+    }
+    let msg = Ask.glassPanel(SendView(client: "Hermes", target: "ChatGPT", send: true, text: "[Mensaje de otro agente (Hermes) vía Aethryon Driver.]\nTexto de ejemplo para revisar antes de enviar.", seconds: 60) { _ in })
+    shot(msg, "mensaje.png")
+    let demo = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 720, height: 420), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    demo.isReleasedWhenClosed = false; demo.isOpaque = false; demo.backgroundColor = .clear
+    let canvas = NSView(frame: NSRect(x: 0, y: 0, width: 720, height: 420))
+    for (i, c) in Corner.allCases.enumerated() {
+        let v = BadgeView(frame: NSRect(x: CGFloat(i % 2) * 360 + 8, y: CGFloat(1 - i / 2) * 210 + 8, width: 344, height: 194))
+        canvas.addSubview(v); v.update(text: "Blog · Hermes", color: .systemOrange, busy: i % 2 == 1, corner: c, compact: i == 2, animated: false)
+    }
+    demo.contentView = canvas; shot(demo, "distintivos.png")
+    back.orderOut(nil)
+    print("vista previa en \(dir)"); return 0
+}
+
+/// Fondo de ejemplo para ver el cristal sin mostrar nada tuyo.
+struct Backdrop: View {
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [Color(red: 0.97, green: 0.97, blue: 0.96), Brand.mid, Brand.deep], startPoint: .topLeading, endPoint: .bottomTrailing)
+            Circle().fill(Brand.gold).frame(width: 220, height: 220).offset(x: -190, y: 90)
+            Circle().fill(Brand.teal).frame(width: 320, height: 320).offset(x: 220, y: -130)
+            VStack(spacing: 22) { ForEach(0..<9, id: \.self) { i in Capsule().fill(Color.white.opacity(0.35)).frame(width: i % 2 == 0 ? 720 : 540, height: 12) } }
+        }
+    }
+}
+
 let argv = CommandLine.arguments
 switch argv.count > 1 ? argv[1] : "serve" {
 case "mcp":
@@ -104,11 +202,14 @@ case "mcp":
     runProxy(bundle: exe.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)
 case "selftest": exit(selftest(argv.count > 2 ? argv[2] : ""))
 case "version": print(appVersion)
+case "preview": exit(preview(argv.count > 2 ? argv[2] : NSTemporaryDirectory()))
 case "busy":   // 0 = libre; 1 = hay trabajo de agentes en curso
-    let r = askApp("aethryon/busy", [:], wait: true)?["result"] as? JSON ?? [:]
+    let own = ProcessInfo.processInfo.environment["CLAUDE_CODE_SESSION_ID"]
+    let r = askApp("aethryon/busy", own.map { ["except": $0] } ?? [:], wait: true)?["result"] as? JSON ?? [:]
     let running = r["running"] as? Int ?? 0, tasks = r["tasks"] as? Int ?? 0, asking = r["permission"] as? Bool ?? false
-    if running + tasks == 0 && !asking { exit(0) }
-    print("solicitudes: \(running), tareas: \(tasks)\(asking ? ", diálogo de permiso abierto" : "")"); exit(1)
+    let recent = r["recent"] as? Int ?? 0
+    if running + tasks + recent == 0 && !asking { exit(0) }
+    print("solicitudes: \(running), tareas: \(tasks), agentes con actividad en el último minuto: \(recent)\(asking ? ", diálogo de permiso abierto" : "")"); exit(1)
 case "hook":   // lee el evento de Claude Code por la entrada estándar; solo usa su nombre y el id de la conversación
     if let e = (try? JSONSerialization.jsonObject(with: FileHandle.standardInput.readDataToEndOfFile())) as? JSON,
        let event = e["hook_event_name"] as? String, let key = e["session_id"] as? String { _ = askApp("aethryon/hook", ["event": event, "key": key], wait: true) }
@@ -119,5 +220,5 @@ case "serve":
     let d = Delegate(); app.delegate = d
     app.setActivationPolicy(.accessory)
     app.run()
-default: print("uso: aethryon-driver [serve|mcp|selftest URL|version|busy|hook]"); exit(2)
+default: print("uso: aethryon-driver [serve|mcp|selftest URL|version|busy|hook|preview DIR]"); exit(2)
 }

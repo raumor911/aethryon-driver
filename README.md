@@ -13,6 +13,30 @@ Comando MCP (stdio): `~/.local/bin/aethryon-driver mcp`.
 ## Estado
 Experimental. Probado a mano en un solo equipo; varias funciones del menú y de navegadores no tienen prueba de uso real. Las barreras reducen riesgos, no los eliminan: úsalo bajo tu responsabilidad. Sin licencia publicada: todos los derechos reservados.
 
+## Cambios 0.90.0
+- Cristal líquido nativo de macOS 26: panel, diálogos, aviso, distintivos, botones, interruptores, selectores y barra lateral. En versiones anteriores usa materiales translúcidos.
+- Interruptores y selección siguen tu color de acento; la identidad queda en la acción principal, el dorado y los titulares.
+- `preview` muestra las pantallas sobre un fondo de ejemplo y las captura (necesita Grabación de pantalla); `AETH_CLARO=1` para modo claro.
+
+## Cambios 0.89.2
+- Aviso propio de solicitud pendiente: se queda mientras esperas (mínimo 15 s si vence). La notificación de macOS pasa al Centro de notificaciones sin banner.
+- Los diálogos aparecen en la pantalla del puntero e ignoran respuestas durante el primer segundo.
+- La autoprueba ya no escribe en los registros.
+
+## Cambios 0.89.1
+- Sección **Registros** en Ajustes (también desde el panel y el clic derecho): actividad reciente con filtro de problemas y por agente, y archivos por aplicación.
+
+## Cambios 0.89.0
+- Ventana de Ajustes: General, Navegadores (nombre, color y acceso en una fila; sitios), Distintivos, Agentes, Permisos y Diagnóstico. Sustituye al menú largo; el clic derecho deja un menú corto.
+- Distintivos con desenfoque: cuándo, esquina y tamaño configurables; borde dorado solo en uso; transiciones.
+- Respeta «Reducir movimiento» y «Reducir transparencia». Diálogo de mensajes entre agentes con el mismo diseño.
+- Menos CPU al animar el ícono (cuadros reutilizados) y en la lectura de perfiles.
+- `aethryon-driver preview DIR` muestra las pantallas con datos de ejemplo.
+
+## Cambios 0.88.0
+- Panel desde la barra de menú (clic): estado, pausa, agentes con «Detener», perfiles con acceso y etiqueta. Clic derecho: menú completo.
+- Diálogo de permiso nuevo: Enter y Esc niegan; «Permitir siempre» pide confirmación; aparece también sobre pantalla completa.
+
 ## Cambios 0.87.0
 - Etiquetas con nombre y color por perfil, y distintivo sobre cada ventana (borde dorado mientras un agente la usa).
 - Abrir al iniciar sesión, aviso de permiso pendiente, instalación que espera a los agentes, diagnóstico y ganchos de Claude Code (`aethryon-driver hook`).
@@ -43,7 +67,7 @@ Experimental. Probado a mano en un solo equipo; varias funciones del menú y de 
 - Diálogo de permiso: 90 s, con sonido; «sin respuesta» se distingue de «negado».
 - Traer apps al frente con respaldo; captura de ventanas fuera del escritorio actual; salto de línea como mayús+retorno.
 
-## Detalle (versión 0.82.0)
+## Detalle (histórico; los controles que menciona como «menú» están hoy en Ajustes)
 
 - Compilar e instalar: `./build.sh install`
 - Prueba del navegador (servir una página sintética en 127.0.0.1): `aethryon-driver selftest http://127.0.0.1:PUERTO/`
@@ -69,8 +93,8 @@ El diálogo ofrece sesión, una vez o siempre. "Siempre" queda en `siempre.json`
 ## VS Code
 Se puede abrir y ver (con permiso), nunca controlar: tiene terminal y paneles de agentes. Para dejar texto, `agent_send`.
 
-## Menú
-Pausar o reanudar, abrir los permisos de macOS, interruptor de envío entre agentes (por rutas origen→destino, todas apagadas al inicio), control del navegador del driver y permisos permanentes con bote de basura.
+## Menú y ajustes
+Clic en el ícono: panel (estado, pausa, agentes con «Detener», perfiles). Clic derecho: pausar, Ajustes, Diagnóstico y Salir. La configuración completa está en la ventana de Ajustes.
 
 ## Acceso a navegadores
 Menú → Navegadores: lista los abiertos y los dominios de sus pestañas (Chrome y Safari, vía Automatización). Desmarcar un navegador o un sitio lo bloquea a todos los agentes. El bloqueo por sitio aplica a tu Chrome (ventana activa) y al navegador del driver; leer tu Chrome puede mostrar títulos de otras pestañas.

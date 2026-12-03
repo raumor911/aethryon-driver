@@ -2,7 +2,7 @@ import Foundation
 import AppKit
 
 let appName = "Aethryon Driver"
-let appVersion = "0.87.0"
+let appVersion = "0.90.0"
 let supportDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/AethryonDriver")
 let socketPath = supportDir.appendingPathComponent("driver.sock").path
 let auditURL = supportDir.appendingPathComponent("audit.log")
@@ -22,8 +22,11 @@ func str(_ a: JSON, _ k: String) throws -> String {
 }
 func num(_ a: JSON, _ k: String) -> Double? { (a[k] as? NSNumber)?.doubleValue }
 
+/// La autoprueba no ensucia tus registros.
+var auditEnabled = true
 /// Registro local. Nunca guarda el texto que se escribe, solo su longitud.
 func audit(_ session: String, _ tool: String, _ target: String, _ outcome: String) {
+    if !auditEnabled { return }
     let entry: JSON = ["ts": ISO8601DateFormatter().string(from: Date()), "session": session, "tool": tool, "target": target, "outcome": outcome]
     var line = jsonData(entry.merging(["app": SessionApps.name(session)]) { a, _ in a }); line.append(0x0A)
     appendLine(auditURL, line)                                                   // registro general

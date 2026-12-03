@@ -30,17 +30,24 @@ enum UserBrowsers {
     }
     enum Resolution { case one(Profile), several([Profile]), unknown }
     /// Perfiles de un navegador basado en Chromium, con el correo de la sesión. Se usa en el menú y no se entrega a los agentes.
+    private static var cached: [String: (at: Date, list: [Profile])] = [:]
+    private static let cacheLock = NSLock()
     static func profiles(_ bundle: String) -> [Profile] {
         guard let dir = browserApps[bundle]?.data else { return [] }
         let u = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/\(dir)/Local State")
+        let changed = (try? FileManager.default.attributesOfItem(atPath: u.path))?[.modificationDate] as? Date
+        cacheLock.lock(); let hit = cached[bundle]; cacheLock.unlock()
+        if let c = changed, let h = hit, h.at == c { return h.list }
         guard let d = try? Data(contentsOf: u), let o = (try? JSONSerialization.jsonObject(with: d)) as? JSON,
               let cache = (o["profile"] as? JSON)?["info_cache"] as? JSON else { return [] }
-        return cache.keys.sorted().compactMap { k in
+        let list: [Profile] = cache.keys.sorted().compactMap { k in
             guard let i = cache[k] as? JSON else { return nil }
             let s = { (x: String) in (i[x] as? String ?? "") }
             let m = [s("name"), s("user_name"), s("gaia_name"), s("gaia_given_name")].filter { $0.count > 1 }
             return Profile(id: "\(browserApps[bundle]!.key)/\(k)", name: s("name").isEmpty ? k : s("name"), email: s("user_name"), matches: m, given: s("gaia_given_name"))
         }
+        if let c = changed { cacheLock.lock(); cached[bundle] = (c, list); cacheLock.unlock() }
+        return list
     }
     /// Identifica el perfil por la etiqueta que Chromium añade al título. Si más de uno podría ser, se devuelven todos:
     /// quien decide el acceso los trata a todos como posibles (basta uno bloqueado para detenerse).
@@ -169,33 +176,3 @@ enum UserBrowsers {
     }
 }
 
-/// Fila con casilla: marcarla o desmarcarla no cierra el menú.
-final class CheckRow: NSView {
-    private let onToggle: (Bool) -> Void
-    init(_ title: String, on: Bool, indent: CGFloat, onToggle: @escaping (Bool) -> Void) {
-        self.onToggle = onToggle
-        super.init(frame: NSRect(x: 0, y: 0, width: 440, height: 24))
-        let b = NSButton(checkboxWithTitle: title, target: self, action: #selector(flip(_:)))
-        b.state = on ? .on : .off; b.font = .menuFont(ofSize: 0); b.lineBreakMode = .byTruncatingMiddle
-        b.frame = NSRect(x: 16 + indent, y: 2, width: 410 - indent, height: 20)
-        addSubview(b)
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    @objc private func flip(_ b: NSButton) { onToggle(b.state == .on) }
-}
-
-/// Fila con interruptor (botón deslizante): cambiarlo no cierra el menú.
-final class SwitchRow: NSView {
-    private let onToggle: (Bool) -> Void
-    let toggle = NSSwitch()
-    init(_ title: String, on: Bool, onToggle: @escaping (Bool) -> Void) {
-        self.onToggle = onToggle
-        super.init(frame: NSRect(x: 0, y: 0, width: 250, height: 30))
-        let label = NSTextField(labelWithString: title); label.font = .menuFont(ofSize: 0); label.frame = NSRect(x: 16, y: 6, width: 160, height: 18)
-        toggle.controlSize = .small; toggle.state = on ? .on : .off; toggle.target = self; toggle.action = #selector(flip)
-        toggle.frame = NSRect(x: 192, y: 4, width: 44, height: 22)
-        addSubview(label); addSubview(toggle)
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    @objc private func flip() { onToggle(toggle.state == .on) }
-}
