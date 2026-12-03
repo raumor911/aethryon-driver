@@ -1,0 +1,6 @@
+build/
+.DS_Store
+*.zip
+*.p12
+*.pem
+*.log
